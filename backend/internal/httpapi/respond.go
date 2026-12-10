@@ -22,6 +22,7 @@ const (
 	CodeRateLimited             = "rate_limited"
 	CodeNoRoute                 = "no_route"
 	CodeAcknowledgementRequired = "acknowledgement_required"
+	CodeQuoteChanged            = "quote_changed"
 )
 
 // APIError is the single error shape every endpoint returns:

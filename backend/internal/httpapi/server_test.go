@@ -25,18 +25,30 @@ const (
 )
 
 type fakeSwap struct {
-	prices    map[string]jupiter.Price
-	quoteErr  error
-	builtFor  string
-	buildCall int
+	prices   map[string]jupiter.Price
+	quoteErr error
+	// Re-quote behaviour (M5): when set, quotes after the first use these values.
+	quoteCalls  int
+	freshOut    string
+	freshImpact string
+	builtFor    string
+	buildCall   int
 }
 
 func (f *fakeSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.Quote, error) {
 	if f.quoteErr != nil {
 		return jupiter.Quote{}, f.quoteErr
 	}
-	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "42",
-		OtherAmountThreshold: "40", SlippageBps: r.SlippageBps, PriceImpactPct: "0.1"}, nil
+	f.quoteCalls++
+	out, impact := "42", "0.1"
+	if f.quoteCalls > 1 && f.freshOut != "" {
+		out = f.freshOut
+	}
+	if f.quoteCalls > 1 && f.freshImpact != "" {
+		impact = f.freshImpact
+	}
+	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: out,
+		OtherAmountThreshold: "40", SlippageBps: r.SlippageBps, PriceImpactPct: impact}, nil
 }
 
 func (f *fakeSwap) Prices(context.Context, ...string) (map[string]jupiter.Price, error) {
@@ -245,5 +257,58 @@ func TestHighCostQuoteRequiresAcknowledgementAndNoRouteIs422(t *testing.T) {
 	h.swap.quoteErr = &jupiter.APIError{Status: 400, ErrorCode: "COULD_NOT_FIND_ANY_ROUTE"}
 	if rec, out := h.do(t, "POST", "/v1/sell/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1"}); rec.Code != 422 || errCode(out) != CodeNoRoute {
 		t.Fatalf("no route: %d %v", rec.Code, out)
+	}
+}
+
+// ---- M5: quote re-validation before transaction construction ------------------
+
+func TestTransactionIsRevalidatedAgainstAFreshQuote(t *testing.T) {
+	cases := []struct {
+		name        string
+		freshOut    string
+		freshImpact string
+		wantCode    int
+	}{
+		{"unchanged", "", "", 200},
+		{"better price", "50", "", 200},
+		{"fresh output below reviewed minimum", "39", "", 409},
+		{"impact rose past acknowledgement threshold", "", "0.2", 409},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h := newHarness(t)
+			h.swap.freshOut, h.swap.freshImpact = c.freshOut, c.freshImpact
+			_, q := h.do(t, "POST", "/v1/sell/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+			rec, out := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]})
+			if rec.Code != c.wantCode {
+				t.Fatalf("got %d %v", rec.Code, out)
+			}
+			if c.wantCode == 409 {
+				if errCode(out) != CodeQuoteChanged || h.swap.buildCall != 0 {
+					t.Fatalf("stale quote must not build a transaction: %v builds=%d", out, h.swap.buildCall)
+				}
+				// The stale quote is gone: retrying it cannot silently proceed.
+				if rec, _ := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]}); rec.Code != 410 {
+					t.Fatalf("stale quote reusable: %d", rec.Code)
+				}
+				return
+			}
+			// Built from the REVIEWED quote: its minimum is what the user saw.
+			if out["minOutAmount"] != "40" || out["revalidatedAt"] == nil || out["revalidatedOutAmount"] == "" {
+				t.Fatalf("transaction = %v", out)
+			}
+		})
+	}
+}
+
+func TestRevalidationNoRouteIsQuoteChanged(t *testing.T) {
+	h := newHarness(t)
+	_, q := h.do(t, "POST", "/v1/sell/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+	h.swap.quoteErr = &jupiter.APIError{Status: 400, ErrorCode: "COULD_NOT_FIND_ANY_ROUTE"}
+	if rec, out := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]}); rec.Code != 409 || errCode(out) != CodeQuoteChanged {
+		t.Fatalf("no route at build: %d %v", rec.Code, out)
+	}
+	if h.swap.buildCall != 0 {
+		t.Fatal("no transaction may be built without a route")
 	}
 }

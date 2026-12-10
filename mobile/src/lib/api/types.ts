@@ -11,6 +11,7 @@ export type ApiErrorCode =
   | 'rate_limited'
   | 'no_route'
   | 'acknowledgement_required'
+  | 'quote_changed'
   | 'invalid_request'
   | 'not_found'
   | 'quote_expired'
@@ -352,6 +353,11 @@ export interface UnsignedSellTransaction {
   wallet: string
   transactionBase64: string
   lastValidBlockHeight: number
+  /** M5: built from the REVIEWED quote — this is the reviewed minimum, enforced on-chain. */
+  minOutAmount: string
+  /** M5: fresh Jupiter estimate obtained just before building (re-validation). */
+  revalidatedOutAmount: string
+  revalidatedAt: string
 }
 
 export interface SellSubmitRequest {

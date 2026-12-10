@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 func rpcServer(t *testing.T, handle func(method string, params []json.RawMessage) string) *RPC {
@@ -75,5 +76,19 @@ func TestProgramIDsAreValidPublicKeys(t *testing.T) {
 		if _, err := DecodePublicKey(id); err != nil {
 			t.Fatalf("%s is not a 32-byte public key: %v", id, err)
 		}
+	}
+}
+
+// M5: a slow RPC must time out with an error that does not leak the (keyed) URL.
+func TestRPCTimeoutIsBoundedAndDoesNotLeakURL(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(300 * time.Millisecond)
+	}))
+	defer srv.Close()
+	c := NewRPC(srv.URL+"/?api-key=SECRET", &http.Client{Timeout: 50 * time.Millisecond})
+	start := time.Now()
+	_, err := c.TokenHoldings(context.Background(), "owner")
+	if err == nil || strings.Contains(err.Error(), "SECRET") || time.Since(start) > 250*time.Millisecond {
+		t.Fatalf("timeout handling: err=%v after %v", err, time.Since(start))
 	}
 }

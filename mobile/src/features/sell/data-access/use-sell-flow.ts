@@ -41,6 +41,12 @@ function describe(error: unknown): { message: string; retryable: boolean } {
   if (error instanceof ApiError && error.code === 'no_route') {
     return { message: error.message, retryable: true }
   }
+  if (error instanceof ApiError && error.code === 'quote_changed') {
+    return { message: `The market moved: ${error.message}. Nothing was signed.`, retryable: true }
+  }
+  if (error instanceof ApiError && (error.code === 'network_error' || error.code === 'timeout')) {
+    return { message: `${error.message}. Nothing was signed; check your connection and start over.`, retryable: true }
+  }
   if (error instanceof ApiError) {
     return { message: error.message, retryable: error.code !== 'invalid_request' }
   }
@@ -51,6 +57,8 @@ export function useSellFlow(mint: string) {
   const wallet = useExitWallet()
   const [state, setState] = useState<SellStep>({ step: 'idle' })
   const busy = useRef(false)
+  // Wallet that requested the current quote (the backend binds quotes to it too).
+  const quoteWallet = useRef<string | null>(null)
 
   const getQuote = useCallback(
     async (amount: string) => {
@@ -58,6 +66,7 @@ export function useSellFlow(mint: string) {
       setState({ step: 'quoting' })
       try {
         const quote = await exitApi.sellQuote({ wallet: wallet.address, inputMint: mint, amount })
+        quoteWallet.current = wallet.address
         setState({ step: 'review', quote })
       } catch (error) {
         setState({ step: 'error', ...describe(error) })
@@ -81,12 +90,19 @@ export function useSellFlow(mint: string) {
         if (Date.parse(quote.expiresAt) <= Date.now()) {
           throw new ApiError('quote_expired', 'Quote expired; get a new quote')
         }
+        if (quoteWallet.current !== address) {
+          throw new ApiError('forbidden', 'The connected wallet changed since this quote; get a new quote')
+        }
         setState({ step: 'preparing', quote })
         const unsigned = await exitApi.sellTransaction({
           wallet: address,
           quoteId: quote.quoteId,
           acknowledgeWarnings: acknowledgedWarnings || undefined,
         })
+        // The transaction must enforce exactly the minimum the user reviewed.
+        if (unsigned.minOutAmount !== quote.minOutAmount || unsigned.quoteId !== quote.quoteId) {
+          throw new UnsafeTransactionError('malformed', 'Built transaction does not match the reviewed quote')
+        }
         const currentBlockHeight = await rpc.getBlockHeight({ commitment: 'confirmed' }).send()
         const verified = verifyUnsignedExitTransaction({
           transactionBase64: unsigned.transactionBase64,
