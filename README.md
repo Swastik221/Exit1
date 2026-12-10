@@ -25,10 +25,11 @@ docs/      API contract and architecture notes
 | `src/app/` | Expo Router routes only (thin). Tabs: Monitor, Wallet, Tools, Settings |
 | `src/lib/config/env.ts` | Public build-time config (`EXPO_PUBLIC_*`, no secrets) |
 | `src/lib/api/` | Typed backend contract (`types.ts`), fetch wrapper with one `ApiError` shape, endpoint functions |
-| `src/features/exit/data-access/` | React Query hooks for health, watchlist, alerts |
-| `src/features/exit-wallet/` | Wallet abstraction: Seeker Connect first, Mobile Wallet Adapter fallback; on-device signing; pre-sign transaction verification |
-| `src/features/notifications/` | Expo Notifications: channel, permission, native FCM token, backend registration |
-| `src/features/monitor/` | Monitor screen and its UI components |
+| `src/features/exit/data-access/` | React Query hooks: health, holdings, watches, alerts, token detail, demo |
+| `src/features/exit-wallet/` | `useExitWallet()`: Seeker Connect first, MWA fallback behind one `WalletProviderPort`; normalized `WalletError`; pre-sign `verifyUnsignedExitTransaction` ([docs/wallet.md](docs/wallet.md)) |
+| `src/features/sell/` | Sell state machine (quote → review → **user approves** → verify → wallet signs → submit → status) |
+| `src/features/notifications/` | Channel, permission, native FCM token, re-registration on token refresh, tap / cold-start routing to `/token/[mint]` |
+| `src/features/monitor/`, `src/features/token/` | Monitor screen (wallet, alerts, holdings, watches, demo) and token detail screen |
 | `src/features/{wallet,tools,cluster,settings,shell}/` | Template features (unchanged) |
 
 ### Backend (`backend/`)
@@ -42,6 +43,9 @@ docs/      API contract and architecture notes
 | `internal/httpapi` | Routes, uniform error envelope, request-ID/recover/log middleware, quote cache |
 | `internal/jupiter` | Quote + **unsigned** swap transaction builder |
 | `internal/coingecko` | On-chain pool data (Analyst API, server-side key) |
+| `internal/solana` | RPC (holdings, broadcast, status), base58, signed-vs-built transaction check |
+| `internal/push` | `Notifier`: FCM HTTP v1, or a **simulated** logger when Firebase is not configured |
+| `internal/alerting` | Store an alert, push it to watchers' devices, prune dead tokens |
 
 API reference: [docs/api.md](docs/api.md).
 
@@ -49,7 +53,7 @@ API reference: [docs/api.md](docs/api.md).
 
 - Node.js (tested with 26.7) and npm
 - Go 1.23+ (tested with 1.27.5)
-- Android SDK with platform **37** and build-tools **37.0.0** (React Native 0.88), JDK 17
+- Android SDK with platform **37**, build-tools **37.0.0**, NDK **27.1.12297006** (Gradle downloads them), JDK 17, and **≥ 12 GB free disk** for the first native build. See [docs/android.md](docs/android.md).
 - An Android device or emulator with a Mobile Wallet Adapter wallet installed (Seeker, or e.g. Phantom/Solflare). Expo Go will **not** work; use a dev build.
 
 ## Run the backend
@@ -68,12 +72,24 @@ curl -s localhost:8080/healthz
 cd mobile
 cp .env.example .env
 npm install
-npm run typecheck && npm run lint:check
-npm run android         # expo run:android — builds and installs the dev client
+npm run typecheck && npm run lint:check && npm test
+cd android && ./gradlew assembleDebug -PreactNativeArchitectures=arm64-v8a   # after `npx expo prebuild -p android`
 ```
+
+Install, `adb reverse`, release signing and FCM setup: [docs/android.md](docs/android.md).
+
+Demo: with the backend running (`EXIT_DEMO_ENABLED=true`, the default in development), connect a wallet and tap **Start demo**. A synthetic DEMO token gets three labelled `[Demo]` alerts over about 20 seconds.
 
 For push notifications, add your Firebase `google-services.json` (gitignored) and set
 `android.googleServicesFile` in `app.json`.
+
+## Known limitations (M2)
+
+- **No APK has been built yet.** The native Gradle build downloaded all toolchains, then failed with `No space left on device`. Wallet connect/sign has **not** been exercised on a device.
+- **Push is simulated** until Firebase files exist. The backend `/healthz` reports `push: "simulated"`, and the app's local test notification is labelled as simulated.
+- No wallet authentication on the API yet (SIWS planned). No rate limiting.
+- CoinGecko is integrated but unverified against the live API (no key). The demo token's market data is synthetic.
+- Holdings are not paginated.
 
 ## Security rules
 

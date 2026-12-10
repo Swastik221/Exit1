@@ -13,6 +13,7 @@
     "lint": "expo lint --fix",
     "lint:check": "expo lint",
     "start": "expo start",
+    "test": "node --test 'src/**/*.test.ts'",
     "typecheck": "tsc --noEmit",
     "web": "expo start --web"
   },

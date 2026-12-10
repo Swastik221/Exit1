@@ -1,25 +1,27 @@
 import { isAddress } from '@solana/kit'
+import { useRouter } from 'expo-router'
 import { Button } from 'heroui-native/button'
 import { Card } from 'heroui-native/card'
 import { Input } from 'heroui-native/input'
 import { useState } from 'react'
-import { Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 
-import { useAddToWatchlist, useRemoveFromWatchlist, useWatchlist } from '@/features/exit/data-access/exit-queries'
+import { useCreateWatch, useDeleteWatch, useWatches } from '@/features/exit/data-access/exit-queries'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { formatError } from '@/features/wallet/util/format-error'
 
 export function MonitorUiWatchlist({ wallet }: { wallet: string }) {
-  const watchlist = useWatchlist(wallet)
-  const add = useAddToWatchlist(wallet)
-  const remove = useRemoveFromWatchlist(wallet)
+  const router = useRouter()
+  const watches = useWatches(wallet)
+  const add = useCreateWatch(wallet)
+  const remove = useDeleteWatch(wallet)
   const [mint, setMint] = useState('')
   const trimmed = mint.trim()
   const valid = isAddress(trimmed)
 
   return (
     <Card className="gap-3 p-4">
-      <Card.Title>Watchlist</Card.Title>
+      <Card.Title>Watching</Card.Title>
       <Card.Description>Add a token mint to monitor its liquidity, holders and trade flow.</Card.Description>
       <Input
         autoCapitalize="none"
@@ -38,20 +40,23 @@ export function MonitorUiWatchlist({ wallet }: { wallet: string }) {
         {add.isPending ? 'Adding…' : 'Watch token'}
       </Button>
 
-      {watchlist.isPending ? (
+      {watches.isPending ? (
         <Card.Description>Loading…</Card.Description>
-      ) : watchlist.isError ? (
-        <Text className="text-sm text-danger">{formatError(watchlist.error)}</Text>
-      ) : watchlist.data.length === 0 ? (
+      ) : watches.isError ? (
+        <Text className="text-sm text-danger">{formatError(watches.error)}</Text>
+      ) : watches.data.length === 0 ? (
         <Card.Description>No tokens watched yet.</Card.Description>
       ) : (
         <View className="gap-2">
-          {watchlist.data.map((token) => (
-            <View className="flex-row items-center justify-between gap-2" key={token.mint}>
-              <Text className="flex-1 font-mono text-neutral-900 dark:text-white">
-                {token.symbol || ellipsify(token.mint, 6)}
-              </Text>
-              <Button isDisabled={remove.isPending} onPress={() => remove.mutate(token.mint)} size="sm" variant="ghost">
+          {watches.data.map((w) => (
+            <View className="flex-row items-center justify-between gap-2" key={w.id}>
+              <Pressable
+                className="flex-1"
+                onPress={() => router.push({ pathname: '/token/[mint]', params: { mint: w.mint } })}
+              >
+                <Text className="font-mono text-neutral-900 dark:text-white">{w.symbol || ellipsify(w.mint, 6)}</Text>
+              </Pressable>
+              <Button isDisabled={remove.isPending} onPress={() => remove.mutate(w.id)} size="sm" variant="ghost">
                 Remove
               </Button>
             </View>

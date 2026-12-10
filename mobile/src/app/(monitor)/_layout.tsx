@@ -22,6 +22,7 @@ export default function MonitorLayout() {
           title: 'Monitor',
         }}
       />
+      <Stack.Screen name="token/[mint]" options={{ title: 'Token' }} />
     </Stack>
   )
 }

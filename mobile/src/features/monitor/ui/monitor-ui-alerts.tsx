@@ -1,5 +1,6 @@
+import { useRouter } from 'expo-router'
 import { Card } from 'heroui-native/card'
-import { Text, View } from 'react-native'
+import { Pressable, Text, View } from 'react-native'
 
 import { useAlerts } from '@/features/exit/data-access/exit-queries'
 import { MonitorUiRiskChip } from '@/features/monitor/ui/monitor-ui-risk-chip'
@@ -7,6 +8,7 @@ import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { formatError } from '@/features/wallet/util/format-error'
 
 export function MonitorUiAlerts({ wallet }: { wallet: string }) {
+  const router = useRouter()
   const alerts = useAlerts(wallet)
 
   return (
@@ -21,15 +23,21 @@ export function MonitorUiAlerts({ wallet }: { wallet: string }) {
         <Card.Description>No alerts for your watched tokens.</Card.Description>
       ) : (
         <View className="gap-3">
-          {alerts.data.map((alert) => (
-            <View className="gap-1" key={alert.id}>
+          {alerts.data.slice(0, 10).map((alert) => (
+            <Pressable
+              className="gap-1"
+              key={alert.id}
+              onPress={() =>
+                router.push({ pathname: '/token/[mint]', params: { mint: alert.mint, alertId: String(alert.id) } })
+              }
+            >
               <View className="flex-row items-center justify-between">
                 <Text className="font-mono text-neutral-900 dark:text-white">{ellipsify(alert.mint, 6)}</Text>
                 <MonitorUiRiskChip level={alert.level} />
               </View>
               <Text className="text-sm text-neutral-600 dark:text-neutral-300">{alert.reason}</Text>
               <Text className="text-xs text-neutral-500">{new Date(alert.createdAt).toLocaleString()}</Text>
-            </View>
+            </Pressable>
           ))}
         </View>
       )}

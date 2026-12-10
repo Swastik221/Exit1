@@ -10,12 +10,13 @@ import (
 
 // Error codes are part of the API contract (see docs/api.md).
 const (
-	CodeInvalidRequest  = "invalid_request"
-	CodeNotFound        = "not_found"
-	CodeQuoteExpired    = "quote_expired"
-	CodeUpstreamFailure = "upstream_failure"
-	CodeNotConfigured   = "not_configured"
-	CodeInternal        = "internal_error"
+	CodeInvalidRequest      = "invalid_request"
+	CodeNotFound            = "not_found"
+	CodeQuoteExpired        = "quote_expired"
+	CodeUpstreamFailure     = "upstream_failure"
+	CodeNotConfigured       = "not_configured"
+	CodeInternal            = "internal_error"
+	CodeTransactionRejected = "transaction_rejected"
 )
 
 // APIError is the single error shape every endpoint returns:

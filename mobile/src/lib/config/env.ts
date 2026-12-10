@@ -23,5 +23,12 @@ export const env = {
     process.env.EXPO_PUBLIC_APP_IDENTITY_URI,
     'https://example.com',
   ),
+  // Public mainnet RPC used ON-DEVICE to check transaction expiry (block height)
+  // independently of the EXIT backend. Use a keyless public endpoint here.
+  solanaRpcUrl: readUrl(
+    'EXPO_PUBLIC_SOLANA_RPC_URL',
+    process.env.EXPO_PUBLIC_SOLANA_RPC_URL,
+    'https://api.mainnet-beta.solana.com',
+  ),
   appName: 'EXIT',
 } as const
