@@ -3,13 +3,13 @@
 Base URL: `EXPO_PUBLIC_EXIT_API_URL` (dev: `http://10.0.2.2:8080` from the Android emulator).
 
 Source of truth: `backend/internal/domain` + `backend/internal/httpapi`.
-Mobile mirror: `mobile/src/lib/api/types.ts`. Change both together.
+Mobile mirror: `mobile/src/lib/api/types.ts` and `mobile/src/lib/api/exit-api.ts`. Change both together.
 
 ## Conventions
 
 - JSON in and out. Unknown request fields are rejected (`400 invalid_request`).
 - Token amounts are **base-unit integers as strings** (u64-safe), e.g. `"1000000"`.
-- Addresses are base58 Solana public keys and are validated server-side.
+- Addresses are base58 Solana public keys, validated server-side.
 - Every response carries an `X-Request-ID` header.
 - Every error has the same shape:
 
@@ -21,43 +21,82 @@ Mobile mirror: `mobile/src/lib/api/types.ts`. Change both together.
 |---|---|---|
 | `invalid_request` | 400 | validation failed |
 | `not_found` | 404 | unknown route or resource |
-| `quote_expired` | 410 | quote unknown, expired, already used, or owned by another wallet |
-| `upstream_failure` | 502 | Jupiter / CoinGecko / RPC failed |
-| `not_configured` | 503 | a required integration key is missing |
-| `internal_error` | 500 | unexpected; details are logged server-side only |
+| `quote_expired` | 410 | quote / built transaction unknown, expired, already used, or owned by another wallet |
+| `transaction_rejected` | 422 | submitted transaction is not exactly what EXIT built, or not validly signed by the wallet |
+| `upstream_failure` | 502 | Jupiter / CoinGecko / Solana RPC failed |
+| `not_configured` | 503 / 403 | an integration is not configured (RPC), or demo mode is disabled |
+| `internal_error` | 500 | unexpected; details logged server-side only |
 
 ## Endpoints
 
-| Method | Path | Body | Response |
+### Spec routes
+
+| Spec | Implemented as | Body / query | Response |
 |---|---|---|---|
-| GET | `/healthz` | – | `HealthResponse` (503 + `status: "degraded"` if DB is down) |
-| POST | `/v1/devices` | `{wallet, pushToken, platform}` | `Device` (upsert by pushToken) |
-| GET | `/v1/wallets/{wallet}/watchlist` | – | `{items: WatchedToken[]}` |
-| POST | `/v1/wallets/{wallet}/watchlist` | `{mint}` | `201 WatchedToken` (idempotent) |
-| DELETE | `/v1/wallets/{wallet}/watchlist/{mint}` | – | `204` / `404` |
-| GET | `/v1/wallets/{wallet}/alerts?limit=1..200` | – | `{items: Alert[]}` newest first |
-| POST | `/v1/exit/quote` | `{wallet, inputMint, amount, outputMint?, slippageBps?}` | `ExitQuote` with `quoteId`, `expiresAt` |
-| POST | `/v1/exit/transaction` | `{wallet, quoteId}` | `UnsignedExitTransaction` |
+| — | `GET /healthz` | – | `{status, version, time, database, push: "fcm"\|"simulated", market, demo}` |
+| `POST /device` | `POST /v1/device` | `{wallet, pushToken, platform}` | `Device` (upsert by pushToken) |
+| `GET /wallet/{pubkey}/holdings` | `GET /v1/wallet/{pubkey}/holdings` | – | `{wallet, items: Holding[]}` (non-zero SPL + Token-2022 balances; `watchId` set if watched) |
+| `GET /token/{mint}` | `GET /v1/token/{mint}` | `?wallet=` optional | `TokenDetail` (metadata, `market` + `marketStatus`, latest `risk`, `alerts`, `watch`, `demo`) |
+| `POST /watch` | `POST /v1/watch` | `{wallet, mint}` | `201 Watch` new, `200 Watch` existing |
+| `DELETE /watch/{watchId}` | `DELETE /v1/watch/{watchId}` | `?wallet=` **required** | `204` / `404` if not owned by that wallet |
+| `GET /wallet/{pubkey}/watches` | `GET /v1/wallet/{pubkey}/watches` | – | `{items: Watch[]}` |
+| `POST /sell/quote` | `POST /v1/sell/quote` | `{wallet, inputMint, amount, outputMint?, slippageBps?}` | `SellQuote` with `quoteId`, `expiresAt` |
+| — | `POST /v1/sell/transaction` | `{wallet, quoteId}` | `UnsignedSellTransaction` `{transactionBase64, lastValidBlockHeight}` |
+| `POST /sell/submit` | `POST /v1/sell/submit` | `{wallet, quoteId, signedTransactionBase64}` | `202 Sell` (`status: "submitted"`) |
+| `GET /sell/{signature}` | `GET /v1/sell/{signature}` | – | `Sell` with refreshed `status`: `submitted` → `confirmed` → `finalized` / `failed` |
+| `POST /demo/start` | `POST /v1/demo/start` | `{wallet}` | `202 {mint, watch, pushMode, steps}` |
 
-## Exit flow and signing guarantees
+### Extra route
 
-1. App requests `/v1/exit/quote`. The backend fetches a Jupiter quote, keeps the
-   raw route server-side for `EXIT_QUOTE_TTL` (default 30s) and returns a summary
-   plus an opaque `quoteId`.
-2. App shows the summary (amount in, minimum out, price impact, route) and the
-   user confirms.
-3. App requests `/v1/exit/transaction`. The quote is single-use and bound to the
-   wallet that requested it. The backend asks Jupiter for an **unsigned**
-   transaction with the user as fee payer and returns it base64-encoded.
-4. App runs `verifyUnsignedExitTransaction` (fee payer == user, user is the only
-   signer, no signatures present), then the user's wallet signs **on-device**
-   via Seeker Connect or Mobile Wallet Adapter.
+| Route | Why |
+|---|---|
+| `GET /v1/wallet/{pubkey}/alerts?limit=1..200` | Alert feed for the Monitor screen (newest first). |
 
-The backend holds no keys and has no code path that signs.
+### Deprecated Phase 1 aliases (kept for one milestone, then removed)
 
-## Known gaps (next milestones)
+| Old | Now |
+|---|---|
+| `POST /v1/devices` | `POST /v1/device` |
+| `GET/POST /v1/wallets/{pubkey}/watchlist`, `DELETE …/watchlist/{mint}` | `/v1/wallet/{pubkey}/watches`, `POST /v1/watch`, `DELETE /v1/watch/{id}` |
+| `GET /v1/wallets/{pubkey}/alerts` | `GET /v1/wallet/{pubkey}/alerts` |
+| `POST /v1/exit/quote`, `POST /v1/exit/transaction` | `POST /v1/sell/quote`, `POST /v1/sell/transaction` |
 
-- Wallet ownership is not yet authenticated: any client can read a wallet's
-  watchlist/alerts or register a device for it. Plan: Sign-In With Solana
-  (SIWS) session token, verified server-side.
-- No rate limiting yet.
+## Intentional deviations from the original spec
+
+1. **`/v1` prefix** on every route, so the API can evolve without breaking installed apps.
+2. **Extra `POST /v1/sell/transaction` step** between quote and submit. Building the transaction only after the user reviews the quote keeps the blockhash fresh. It also lets the app verify the unsigned transaction **before** anything reaches the wallet.
+3. **`/sell/submit` takes the wallet-signed transaction**, not a request to sign. The backend has no keys; submit only *relays*.
+4. **`DELETE /v1/watch/{id}` requires `?wallet=`**, which must own the watch. This is not authentication (see limitations).
+5. **`GET /v1/wallet/{pubkey}/alerts`** was added for the alert feed.
+
+## Sell flow and signing guarantees
+
+1. `POST /v1/sell/quote`: the backend fetches a Jupiter quote, keeps the raw route server-side for `EXIT_QUOTE_TTL` (default 30s), and returns a summary plus an opaque `quoteId` bound to the wallet.
+2. The app shows the summary. **The user taps "Approve in wallet".** Nothing happens before this tap.
+3. `POST /v1/sell/transaction`: single-use, and only for the wallet that requested the quote. The backend asks Jupiter for an **unsigned** transaction with the user as fee payer, and stores those exact bytes for 2 minutes.
+4. On-device, `verifyUnsignedExitTransaction` checks the following and fails closed:
+   - The transaction is valid legacy/v0 with no trailing bytes.
+   - The user's wallet is the fee payer and the **only** signer.
+   - No signatures are present.
+   - It does not use a durable nonce.
+   - It has not expired: the current block height comes from the app's own RPC (`EXPO_PUBLIC_SOLANA_RPC_URL`), not from the backend.
+5. The wallet (Seeker Connect or Mobile Wallet Adapter) shows its **own** approval UI and signs on-device.
+6. `POST /v1/sell/submit`: the backend accepts the transaction only if its message bytes are **identical** to what it built and the ed25519 signature verifies for the wallet. Then it broadcasts via RPC and records the sell.
+7. `GET /v1/sell/{signature}` polls confirmation.
+
+## Push payload contract
+
+The FCM HTTP v1 message carries a `notification` (title/body) plus `data`:
+
+```json
+{ "type": "risk_alert", "mint": "<base58>", "alertId": "42", "level": "critical" }
+```
+
+It is sent on the Android channel `exit-risk-alerts`. The app validates the payload (`notification-routing.ts`) and opens `/token/[mint]?alertId=…`.
+
+## Known gaps
+
+- **No wallet authentication yet.** Anyone who knows a wallet address can read its watches and alerts, register a device for it, or delete its watches. Next: Sign-In With Solana sessions.
+- No rate limiting.
+- Holdings are not paginated; a busy wallet returned 3,152 token accounts in testing.
+- CoinGecko market data is only implemented for pools. The response shape is verified against mocks, not the live API (no key yet).

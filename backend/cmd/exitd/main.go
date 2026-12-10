@@ -11,9 +11,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/Swastik221/Exit/backend/internal/coingecko"
 	"github.com/Swastik221/Exit/backend/internal/config"
 	"github.com/Swastik221/Exit/backend/internal/httpapi"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
+	"github.com/Swastik221/Exit/backend/internal/push"
+	"github.com/Swastik221/Exit/backend/internal/solana"
 	"github.com/Swastik221/Exit/backend/internal/store"
 )
 
@@ -41,9 +44,24 @@ func run(log *slog.Logger) error {
 	}
 	defer st.Close()
 
+	var notifier push.Notifier = push.LogNotifier{Log: log}
+	if cfg.FCMCredentialsFile != "" {
+		fcm, err := push.NewFCMFromFile(ctx, cfg.FCMCredentialsFile)
+		if err != nil {
+			return err
+		}
+		notifier = fcm
+	} else {
+		log.Warn("FCM_CREDENTIALS_FILE not set: push notifications are SIMULATED (logged only, never delivered)")
+	}
+
 	api := httpapi.New(httpapi.Options{
 		Store:              st,
 		Swap:               jupiter.New(cfg.JupiterBaseURL, cfg.JupiterAPIKey, nil),
+		Chain:              solana.NewRPC(cfg.SolanaRPCURL, nil),
+		Market:             coingecko.New(cfg.CoinGeckoBaseURL, cfg.CoinGeckoAPIKey, nil),
+		Notifier:           notifier,
+		DemoEnabled:        cfg.DemoEnabled,
 		Logger:             log,
 		DefaultExitMint:    cfg.DefaultExitMint,
 		DefaultSlippageBps: cfg.DefaultSlippageBps,

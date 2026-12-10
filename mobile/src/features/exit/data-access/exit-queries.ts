@@ -4,8 +4,11 @@ import { exitApi } from '@/lib/api/exit-api'
 
 export const exitKeys = {
   health: ['exit', 'health'] as const,
-  watchlist: (wallet: string) => ['exit', 'watchlist', wallet] as const,
+  holdings: (wallet: string) => ['exit', 'holdings', wallet] as const,
+  watches: (wallet: string) => ['exit', 'watches', wallet] as const,
   alerts: (wallet: string) => ['exit', 'alerts', wallet] as const,
+  token: (mint: string, wallet: string | null) => ['exit', 'token', mint, wallet ?? ''] as const,
+  sell: (signature: string) => ['exit', 'sell', signature] as const,
 }
 
 export function useBackendHealth() {
@@ -17,40 +20,72 @@ export function useBackendHealth() {
   })
 }
 
-export function useWatchlist(wallet: string | undefined) {
+export function useHoldings(wallet: string | null) {
   return useQuery({
-    queryKey: exitKeys.watchlist(wallet ?? ''),
-    queryFn: ({ signal }) => exitApi.watchlist(wallet!, signal),
+    queryKey: exitKeys.holdings(wallet ?? ''),
+    queryFn: ({ signal }) => exitApi.holdings(wallet!, signal),
     enabled: !!wallet,
     select: (res) => res.items,
   })
 }
 
-export function useAlerts(wallet: string | undefined) {
+export function useWatches(wallet: string | null) {
+  return useQuery({
+    queryKey: exitKeys.watches(wallet ?? ''),
+    queryFn: ({ signal }) => exitApi.watches(wallet!, signal),
+    enabled: !!wallet,
+    select: (res) => res.items,
+  })
+}
+
+export function useAlerts(wallet: string | null) {
   return useQuery({
     queryKey: exitKeys.alerts(wallet ?? ''),
     queryFn: ({ signal }) => exitApi.alerts(wallet!, signal),
     enabled: !!wallet,
-    refetchInterval: 60_000,
+    refetchInterval: 30_000,
     select: (res) => res.items,
   })
 }
 
-export function useAddToWatchlist(wallet: string) {
-  const qc = useQueryClient()
-  return useMutation({
-    mutationFn: (mint: string) => exitApi.addToWatchlist(wallet, mint),
-    onSuccess: () => qc.invalidateQueries({ queryKey: exitKeys.watchlist(wallet) }),
+export function useTokenDetail(mint: string, wallet: string | null) {
+  return useQuery({
+    queryKey: exitKeys.token(mint, wallet),
+    queryFn: ({ signal }) => exitApi.token(mint, wallet, signal),
+    refetchInterval: 15_000,
   })
 }
 
-export function useRemoveFromWatchlist(wallet: string) {
+function useInvalidateWalletData(wallet: string) {
   const qc = useQueryClient()
+  return () => {
+    void qc.invalidateQueries({ queryKey: exitKeys.watches(wallet) })
+    void qc.invalidateQueries({ queryKey: exitKeys.holdings(wallet) })
+    void qc.invalidateQueries({ queryKey: exitKeys.alerts(wallet) })
+    void qc.invalidateQueries({ queryKey: ['exit', 'token'] })
+  }
+}
+
+export function useCreateWatch(wallet: string) {
+  const invalidate = useInvalidateWalletData(wallet)
   return useMutation({
-    mutationFn: (mint: string) => exitApi.removeFromWatchlist(wallet, mint),
-    onSuccess: () => {
-      void qc.invalidateQueries({ queryKey: exitKeys.watchlist(wallet) })
-      void qc.invalidateQueries({ queryKey: exitKeys.alerts(wallet) })
-    },
+    mutationFn: (mint: string) => exitApi.createWatch({ wallet, mint }),
+    onSuccess: invalidate,
+  })
+}
+
+export function useDeleteWatch(wallet: string) {
+  const invalidate = useInvalidateWalletData(wallet)
+  return useMutation({
+    mutationFn: (watchId: number) => exitApi.deleteWatch(watchId, wallet),
+    onSuccess: invalidate,
+  })
+}
+
+export function useStartDemo(wallet: string) {
+  const invalidate = useInvalidateWalletData(wallet)
+  return useMutation({
+    mutationFn: () => exitApi.demoStart(wallet),
+    onSuccess: invalidate,
   })
 }

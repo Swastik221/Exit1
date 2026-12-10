@@ -95,3 +95,76 @@ func TestWatchlistAndAlertsFlow(t *testing.T) {
 		t.Fatalf("expected ErrNotFound, got %v", err)
 	}
 }
+
+func TestMigration0002PreservesWatchlistRows(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "upgrade.db")
+
+	// Simulate a Phase 1 database: only migration 0001 applied, with data.
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec := func(q string, args ...any) {
+		if _, err := s.db.ExecContext(ctx, q, args...); err != nil {
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	mustExec(`DROP TABLE watches`)
+	mustExec(`DROP TABLE sells`)
+	mustExec(`DELETE FROM schema_migrations WHERE version = '0002_watches_sells'`)
+	mustExec(`CREATE TABLE watchlist (wallet TEXT NOT NULL, mint TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (wallet, mint))`)
+	mustExec(`INSERT INTO watchlist VALUES (?, ?, 100)`, walletA, mintX)
+	s.Close()
+
+	s, err = Open(ctx, path)
+	if err != nil {
+		t.Fatalf("reopen/migrate: %v", err)
+	}
+	defer s.Close()
+	list, err := s.Watches(ctx, walletA)
+	if err != nil || len(list) != 1 || list[0].Mint != mintX || list[0].ID == 0 {
+		t.Fatalf("watches after upgrade = %+v, %v", list, err)
+	}
+}
+
+func TestWatchOwnershipAndSells(t *testing.T) {
+	s, ctx := open(t), context.Background()
+	w, created, err := s.AddWatch(ctx, walletA, mintX)
+	if err != nil || !created {
+		t.Fatalf("add = %+v %v %v", w, created, err)
+	}
+	if _, created, _ := s.AddWatch(ctx, walletA, mintX); created {
+		t.Fatal("second add should not create")
+	}
+	if err := s.RemoveWatch(ctx, w.ID, walletB); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("other wallet must not delete: %v", err)
+	}
+	if err := s.RemoveWatch(ctx, w.ID, walletA); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := s.UpsertToken(ctx, domain.TokenMeta{Mint: mintX, Symbol: "USDC"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpsertToken(ctx, domain.TokenMeta{Mint: mintX, Name: "USD Coin"}); err != nil {
+		t.Fatal(err)
+	}
+	if tok, _ := s.Token(ctx, mintX); tok.Symbol != "USDC" || tok.Name != "USD Coin" {
+		t.Fatalf("token merge = %+v", tok)
+	}
+
+	if _, err := s.CreateSell(ctx, domain.Sell{Signature: "sig1", Wallet: walletA, QuoteID: "q", InputMint: mintX,
+		OutputMint: "SOL", InAmount: "1", OutAmount: "2", Status: domain.SellSubmitted}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSellStatus(ctx, "sig1", domain.SellConfirmed, ""); err != nil {
+		t.Fatal(err)
+	}
+	if sell, err := s.Sell(ctx, "sig1"); err != nil || sell.Status != domain.SellConfirmed {
+		t.Fatalf("sell = %+v %v", sell, err)
+	}
+	if _, err := s.Sell(ctx, "missing"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("missing sell: %v", err)
+	}
+}

@@ -35,6 +35,8 @@ type Config struct {
 
 	FCMCredentialsFile string // path to Firebase service-account JSON (secret file)
 
+	DemoEnabled bool // POST /v1/demo/start (default: on in development, off in production)
+
 	DefaultExitMint    string // token users exit into (SOL by default)
 	DefaultSlippageBps int
 	QuoteTTL           time.Duration
@@ -76,6 +78,13 @@ func Load(envFile string) (Config, error) {
 	if c.Env != "development" && c.Env != "production" {
 		return Config{}, fmt.Errorf("EXIT_ENV must be development or production, got %q", c.Env)
 	}
+	demoDefault := "true"
+	if c.Env == "production" {
+		demoDefault = "false"
+	}
+	if c.DemoEnabled, err = strconv.ParseBool(get("EXIT_DEMO_ENABLED", demoDefault)); err != nil {
+		return Config{}, fmt.Errorf("EXIT_DEMO_ENABLED: %w", err)
+	}
 	if c.Env == "production" && c.CoinGeckoAPIKey == "" {
 		return Config{}, errors.New("COINGECKO_API_KEY is required in production")
 	}
@@ -96,6 +105,7 @@ func (c Config) Summary() map[string]string {
 		"solana_rpc_url":       setOrUnset(c.SolanaRPCURL),
 		"fcm_credentials_file": setOrUnset(c.FCMCredentialsFile),
 		"default_exit_mint":    c.DefaultExitMint,
+		"demo_enabled":         strconv.FormatBool(c.DemoEnabled),
 	}
 }
 

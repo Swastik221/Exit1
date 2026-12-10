@@ -3,27 +3,44 @@ package httpapi
 
 import (
 	"context"
-	"errors"
 	"log/slog"
 	"net/http"
-	"strconv"
+	"sync"
 	"time"
 
+	"github.com/Swastik221/Exit/backend/internal/alerting"
+	"github.com/Swastik221/Exit/backend/internal/coingecko"
 	"github.com/Swastik221/Exit/backend/internal/domain"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
-	"github.com/Swastik221/Exit/backend/internal/store"
+	"github.com/Swastik221/Exit/backend/internal/push"
+	"github.com/Swastik221/Exit/backend/internal/solana"
 )
 
 // Version is overridden at build time with -ldflags "-X ...httpapi.Version=...".
 var Version = "dev"
 
 type Store interface {
+	alerting.Store
 	Ping(ctx context.Context) error
 	UpsertDevice(ctx context.Context, wallet, pushToken string, platform domain.Platform) (domain.Device, error)
+
+	AddWatch(ctx context.Context, wallet, mint string) (domain.Watch, bool, error)
+	RemoveWatch(ctx context.Context, id int64, wallet string) error
+	Watches(ctx context.Context, wallet string) ([]domain.Watch, error)
+	FindWatch(ctx context.Context, wallet, mint string) (domain.Watch, error)
 	AddToWatchlist(ctx context.Context, wallet, mint string) (domain.WatchedToken, error)
 	RemoveFromWatchlist(ctx context.Context, wallet, mint string) error
 	Watchlist(ctx context.Context, wallet string) ([]domain.WatchedToken, error)
+
 	AlertsForWallet(ctx context.Context, wallet string, limit int) ([]domain.Alert, error)
+	AlertsForMint(ctx context.Context, mint string, limit int) ([]domain.Alert, error)
+
+	UpsertToken(ctx context.Context, t domain.TokenMeta) error
+	TokensByMint(ctx context.Context, mints []string) (map[string]domain.TokenMeta, error)
+
+	CreateSell(ctx context.Context, sell domain.Sell) (domain.Sell, error)
+	Sell(ctx context.Context, signature string) (domain.Sell, error)
+	UpdateSellStatus(ctx context.Context, signature string, status domain.SellStatus, errMsg string) error
 }
 
 type SwapBuilder interface {
@@ -31,25 +48,51 @@ type SwapBuilder interface {
 	BuildSwapTransaction(ctx context.Context, q jupiter.Quote, userPublicKey string) (jupiter.SwapTransaction, error)
 }
 
+// Chain is the subset of Solana RPC the API uses.
+type Chain interface {
+	TokenHoldings(ctx context.Context, owner string) ([]solana.TokenHolding, error)
+	SendTransaction(ctx context.Context, txBase64 string) (string, error)
+	SignatureStatus(ctx context.Context, signature string) (solana.SignatureStatus, error)
+}
+
+// MarketData is CoinGecko (or a fake in tests).
+type MarketData interface {
+	Configured() bool
+	TokenPools(ctx context.Context, mint string) ([]coingecko.Pool, error)
+}
+
 type Options struct {
 	Store              Store
 	Swap               SwapBuilder
+	Chain              Chain
+	Market             MarketData
+	Notifier           push.Notifier
 	Logger             *slog.Logger
 	DefaultExitMint    string
 	DefaultSlippageBps int
 	QuoteTTL           time.Duration
+	DemoEnabled        bool
+	DemoSteps          []DemoStep // nil = DefaultDemoSteps
 	Now                func() time.Time
 }
 
 type Server struct {
 	store    Store
 	swap     SwapBuilder
+	chain    Chain
+	market   MarketData
+	alerts   *alerting.Service
 	log      *slog.Logger
 	exitMint string
 	slippage int
 	quotes   *quoteCache
 	now      func() time.Time
-	handler  http.Handler
+
+	demoEnabled bool
+	demoSteps   []DemoStep
+	demoWG      sync.WaitGroup // lets tests wait for demo goroutines
+
+	handler http.Handler
 }
 
 func New(o Options) *Server {
@@ -62,25 +105,53 @@ func New(o Options) *Server {
 	if o.QuoteTTL <= 0 {
 		o.QuoteTTL = 30 * time.Second
 	}
+	if o.Notifier == nil {
+		o.Notifier = push.LogNotifier{Log: o.Logger}
+	}
+	if o.DemoSteps == nil {
+		o.DemoSteps = DefaultDemoSteps
+	}
 	s := &Server{
-		store:    o.Store,
-		swap:     o.Swap,
-		log:      o.Logger,
-		exitMint: o.DefaultExitMint,
-		slippage: o.DefaultSlippageBps,
-		quotes:   newQuoteCache(o.QuoteTTL, o.Now),
-		now:      o.Now,
+		store:       o.Store,
+		swap:        o.Swap,
+		chain:       o.Chain,
+		market:      o.Market,
+		alerts:      &alerting.Service{Store: o.Store, Notifier: o.Notifier, Log: o.Logger},
+		log:         o.Logger,
+		exitMint:    o.DefaultExitMint,
+		slippage:    o.DefaultSlippageBps,
+		quotes:      newQuoteCache(o.QuoteTTL, o.Now),
+		now:         o.Now,
+		demoEnabled: o.DemoEnabled,
+		demoSteps:   o.DemoSteps,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handle(s.health))
+
+	// ---- v1 (spec routes, see docs/api.md) ----
+	mux.HandleFunc("POST /v1/device", s.handle(s.registerDevice))
+	mux.HandleFunc("GET /v1/wallet/{pubkey}/holdings", s.handle(s.walletHoldings))
+	mux.HandleFunc("GET /v1/wallet/{pubkey}/watches", s.handle(s.listWatches))
+	mux.HandleFunc("GET /v1/wallet/{pubkey}/alerts", s.handle(s.listAlerts))
+	mux.HandleFunc("GET /v1/token/{mint}", s.handle(s.tokenDetail))
+	mux.HandleFunc("POST /v1/watch", s.handle(s.createWatch))
+	mux.HandleFunc("DELETE /v1/watch/{watchId}", s.handle(s.deleteWatch))
+	mux.HandleFunc("POST /v1/sell/quote", s.handle(s.sellQuote))
+	mux.HandleFunc("POST /v1/sell/transaction", s.handle(s.sellTransaction))
+	mux.HandleFunc("POST /v1/sell/submit", s.handle(s.sellSubmit))
+	mux.HandleFunc("GET /v1/sell/{signature}", s.handle(s.sellStatus))
+	mux.HandleFunc("POST /v1/demo/start", s.handle(s.demoStart))
+
+	// ---- deprecated Phase 1 aliases (kept for one milestone) ----
 	mux.HandleFunc("POST /v1/devices", s.handle(s.registerDevice))
-	mux.HandleFunc("GET /v1/wallets/{wallet}/watchlist", s.handle(s.listWatchlist))
-	mux.HandleFunc("POST /v1/wallets/{wallet}/watchlist", s.handle(s.addWatchlist))
-	mux.HandleFunc("DELETE /v1/wallets/{wallet}/watchlist/{mint}", s.handle(s.removeWatchlist))
-	mux.HandleFunc("GET /v1/wallets/{wallet}/alerts", s.handle(s.listAlerts))
-	mux.HandleFunc("POST /v1/exit/quote", s.handle(s.exitQuote))
-	mux.HandleFunc("POST /v1/exit/transaction", s.handle(s.exitTransaction))
+	mux.HandleFunc("GET /v1/wallets/{pubkey}/watchlist", s.handle(s.legacyListWatchlist))
+	mux.HandleFunc("POST /v1/wallets/{pubkey}/watchlist", s.handle(s.legacyAddWatchlist))
+	mux.HandleFunc("DELETE /v1/wallets/{pubkey}/watchlist/{mint}", s.handle(s.legacyRemoveWatchlist))
+	mux.HandleFunc("GET /v1/wallets/{pubkey}/alerts", s.handle(s.listAlerts))
+	mux.HandleFunc("POST /v1/exit/quote", s.handle(s.sellQuote))
+	mux.HandleFunc("POST /v1/exit/transaction", s.handle(s.sellTransaction))
+
 	mux.HandleFunc("/", s.handle(func(http.ResponseWriter, *http.Request) error {
 		return notFound("route not found")
 	}))
@@ -90,19 +161,29 @@ func New(o Options) *Server {
 
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
-// ---- handlers ---------------------------------------------------------------
+// WaitForBackground blocks until background work (demo sequences) finishes.
+func (s *Server) WaitForBackground() { s.demoWG.Wait() }
 
 type HealthResponse struct {
 	Status   string    `json:"status"`
 	Version  string    `json:"version"`
 	Time     time.Time `json:"time"`
 	Database string    `json:"database"`
+	Push     string    `json:"push"`   // "fcm" | "simulated"
+	Market   string    `json:"market"` // "configured" | "not_configured"
+	Demo     bool      `json:"demo"`
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	resp := HealthResponse{Status: "ok", Version: Version, Time: s.now().UTC(), Database: "ok"}
+	resp := HealthResponse{
+		Status: "ok", Version: Version, Time: s.now().UTC(), Database: "ok",
+		Push: s.alerts.Notifier.Mode(), Market: "not_configured", Demo: s.demoEnabled,
+	}
+	if s.market != nil && s.market.Configured() {
+		resp.Market = "configured"
+	}
 	status := http.StatusOK
 	if err := s.store.Ping(ctx); err != nil {
 		resp.Status, resp.Database, status = "degraded", "unavailable", http.StatusServiceUnavailable
@@ -111,212 +192,22 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-type RegisterDeviceRequest struct {
-	Wallet    string          `json:"wallet"`
-	PushToken string          `json:"pushToken"`
-	Platform  domain.Platform `json:"platform"`
-}
-
-func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
-	var req RegisterDeviceRequest
-	if err := decodeJSON(r, &req); err != nil {
-		return err
-	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
-	}
-	if req.PushToken == "" || len(req.PushToken) > 4096 {
-		return badRequest("pushToken is required")
-	}
-	if req.Platform != domain.PlatformAndroid && req.Platform != domain.PlatformIOS {
-		return badRequest(`platform must be "android" or "ios"`)
-	}
-	d, err := s.store.UpsertDevice(r.Context(), req.Wallet, req.PushToken, req.Platform)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, d)
-	return nil
-}
-
-func walletParam(r *http.Request) (string, error) {
-	wallet := r.PathValue("wallet")
-	if err := domain.ValidateAddress(wallet); err != nil {
-		return "", badRequest("wallet: " + err.Error())
-	}
-	return wallet, nil
-}
-
 type ListResponse[T any] struct {
 	Items []T `json:"items"`
 }
 
-func (s *Server) listWatchlist(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := walletParam(r)
-	if err != nil {
-		return err
+func pubkeyParam(r *http.Request) (string, error) {
+	pk := r.PathValue("pubkey")
+	if err := domain.ValidateAddress(pk); err != nil {
+		return "", badRequest("wallet: " + err.Error())
 	}
-	items, err := s.store.Watchlist(r.Context(), wallet)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, ListResponse[domain.WatchedToken]{Items: items})
-	return nil
-}
-
-type AddWatchlistRequest struct {
-	Mint string `json:"mint"`
-}
-
-func (s *Server) addWatchlist(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := walletParam(r)
-	if err != nil {
-		return err
-	}
-	var req AddWatchlistRequest
-	if err := decodeJSON(r, &req); err != nil {
-		return err
-	}
-	if err := domain.ValidateAddress(req.Mint); err != nil {
-		return badRequest("mint: " + err.Error())
-	}
-	item, err := s.store.AddToWatchlist(r.Context(), wallet, req.Mint)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusCreated, item)
-	return nil
-}
-
-func (s *Server) removeWatchlist(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := walletParam(r)
-	if err != nil {
-		return err
-	}
-	mint := r.PathValue("mint")
-	if err := domain.ValidateAddress(mint); err != nil {
-		return badRequest("mint: " + err.Error())
-	}
-	if err := s.store.RemoveFromWatchlist(r.Context(), wallet, mint); err != nil {
-		if errors.Is(err, store.ErrNotFound) {
-			return notFound("token is not on this wallet's watchlist")
-		}
-		return err
-	}
-	w.WriteHeader(http.StatusNoContent)
-	return nil
-}
-
-func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := walletParam(r)
-	if err != nil {
-		return err
-	}
-	limit := 50
-	if v := r.URL.Query().Get("limit"); v != "" {
-		if limit, err = strconv.Atoi(v); err != nil || limit < 1 || limit > 200 {
-			return badRequest("limit must be between 1 and 200")
-		}
-	}
-	items, err := s.store.AlertsForWallet(r.Context(), wallet, limit)
-	if err != nil {
-		return err
-	}
-	writeJSON(w, http.StatusOK, ListResponse[domain.Alert]{Items: items})
-	return nil
-}
-
-type ExitQuoteRequest struct {
-	Wallet      string `json:"wallet"`
-	InputMint   string `json:"inputMint"`
-	Amount      string `json:"amount"`
-	OutputMint  string `json:"outputMint,omitempty"`
-	SlippageBps int    `json:"slippageBps,omitempty"`
-}
-
-func (s *Server) exitQuote(w http.ResponseWriter, r *http.Request) error {
-	var req ExitQuoteRequest
-	if err := decodeJSON(r, &req); err != nil {
-		return err
-	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
-	}
-	if err := domain.ValidateAddress(req.InputMint); err != nil {
-		return badRequest("inputMint: " + err.Error())
-	}
-	if err := domain.ValidateAmount(req.Amount); err != nil {
-		return badRequest("amount: " + err.Error())
-	}
-	if req.OutputMint == "" {
-		req.OutputMint = s.exitMint
-	} else if err := domain.ValidateAddress(req.OutputMint); err != nil {
-		return badRequest("outputMint: " + err.Error())
-	}
-	if req.InputMint == req.OutputMint {
-		return badRequest("inputMint and outputMint must differ")
-	}
-	if req.SlippageBps == 0 {
-		req.SlippageBps = s.slippage
-	}
-	if req.SlippageBps < 1 || req.SlippageBps > 5000 {
-		return badRequest("slippageBps must be between 1 and 5000")
-	}
-
-	q, err := s.swap.Quote(r.Context(), jupiter.QuoteRequest{
-		InputMint: req.InputMint, OutputMint: req.OutputMint, Amount: req.Amount, SlippageBps: req.SlippageBps,
-	})
-	if err != nil {
-		return upstream("could not get a quote from Jupiter", err)
-	}
-	id, expiresAt := s.quotes.put(req.Wallet, q)
-	writeJSON(w, http.StatusOK, domain.ExitQuote{
-		QuoteID:        id,
-		InputMint:      q.InputMint,
-		OutputMint:     q.OutputMint,
-		InAmount:       q.InAmount,
-		OutAmount:      q.OutAmount,
-		MinOutAmount:   q.OtherAmountThreshold,
-		SlippageBps:    q.SlippageBps,
-		PriceImpactPct: q.PriceImpactPct,
-		RouteLabels:    q.RouteLabels(),
-		ExpiresAt:      expiresAt.UTC(),
-	})
-	return nil
-}
-
-type ExitTransactionRequest struct {
-	Wallet  string `json:"wallet"`
-	QuoteID string `json:"quoteId"`
-}
-
-// exitTransaction returns an UNSIGNED transaction. The app must show the user
-// what it does and have the wallet sign it on-device.
-func (s *Server) exitTransaction(w http.ResponseWriter, r *http.Request) error {
-	var req ExitTransactionRequest
-	if err := decodeJSON(r, &req); err != nil {
-		return err
-	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
-	}
-	cached, ok := s.quotes.take(req.QuoteID)
-	if !ok || cached.wallet != req.Wallet {
-		return &APIError{Status: http.StatusGone, Code: CodeQuoteExpired, Message: "quote expired or unknown; request a new quote"}
-	}
-	tx, err := s.swap.BuildSwapTransaction(r.Context(), cached.quote, req.Wallet)
-	if err != nil {
-		return upstream("could not build the swap transaction", err)
-	}
-	writeJSON(w, http.StatusOK, domain.UnsignedExitTransaction{
-		QuoteID:              req.QuoteID,
-		Wallet:               req.Wallet,
-		TransactionBase64:    tx.TransactionBase64,
-		LastValidBlockHeight: tx.LastValidBlockHeight,
-	})
-	return nil
+	return pk, nil
 }
 
 func upstream(msg string, err error) *APIError {
 	return &APIError{Status: http.StatusBadGateway, Code: CodeUpstreamFailure, Message: msg + ": " + err.Error()}
+}
+
+func notConfigured(msg string) *APIError {
+	return &APIError{Status: http.StatusServiceUnavailable, Code: CodeNotConfigured, Message: msg}
 }

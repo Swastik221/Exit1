@@ -43,13 +43,96 @@ type Device struct {
 	UpdatedAt time.Time `json:"updatedAt"`
 }
 
-// WatchedToken is a token a wallet asked EXIT to monitor.
-type WatchedToken struct {
+// Watch is a token a wallet asked EXIT to monitor.
+type Watch struct {
+	ID        int64     `json:"id"`
 	Wallet    string    `json:"wallet"`
 	Mint      string    `json:"mint"`
 	Symbol    string    `json:"symbol,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// WatchedToken is the Phase 1 name for Watch, kept for the deprecated routes.
+type WatchedToken = Watch
+
+// TokenMeta is cached token metadata.
+type TokenMeta struct {
+	Mint     string `json:"mint"`
+	Symbol   string `json:"symbol,omitempty"`
+	Name     string `json:"name,omitempty"`
+	Decimals *int   `json:"decimals,omitempty"`
+}
+
+// Holding is one non-zero token balance of a wallet.
+type Holding struct {
+	Mint         string `json:"mint"`
+	Amount       string `json:"amount"` // base units
+	Decimals     int    `json:"decimals"`
+	UIAmount     string `json:"uiAmount"`
+	TokenProgram string `json:"tokenProgram"`
+	Symbol       string `json:"symbol,omitempty"`
+	Name         string `json:"name,omitempty"`
+	WatchID      *int64 `json:"watchId,omitempty"`
+}
+
+// MarketStatus explains why market data may be missing.
+type MarketStatus string
+
+const (
+	MarketOK            MarketStatus = "ok"
+	MarketNotConfigured MarketStatus = "not_configured"
+	MarketUnavailable   MarketStatus = "unavailable"
+	MarketNoPools       MarketStatus = "no_pools"
+)
+
+// Market is aggregated pool data for a token.
+type Market struct {
+	PriceUSD       float64   `json:"priceUsd"`
+	LiquidityUSD   float64   `json:"liquidityUsd"`
+	Volume24hUSD   float64   `json:"volume24hUsd"`
+	PriceChange1h  float64   `json:"priceChange1hPct"`
+	Buys1h         int       `json:"buys1h"`
+	Sells1h        int       `json:"sells1h"`
+	PoolCount      int       `json:"poolCount"`
+	TopPoolAddress string    `json:"topPoolAddress"`
+	TopPoolDEX     string    `json:"topPoolDex"`
+	ObservedAt     time.Time `json:"observedAt"`
+}
+
+// TokenDetail is the GET /v1/token/{mint} response.
+type TokenDetail struct {
+	TokenMeta
+	Market       *Market      `json:"market"`
+	MarketStatus MarketStatus `json:"marketStatus"`
+	Risk         *Alert       `json:"risk"` // latest alert, if any
+	Alerts       []Alert      `json:"alerts"`
+	Watch        *Watch       `json:"watch"` // present when ?wallet= watches it
+	Demo         bool         `json:"demo"`
+}
+
+type SellStatus string
+
+const (
+	SellSubmitted SellStatus = "submitted"
+	SellConfirmed SellStatus = "confirmed"
+	SellFinalized SellStatus = "finalized"
+	SellFailed    SellStatus = "failed"
+)
+
+// Sell is a user-signed sell EXIT relayed to the network.
+type Sell struct {
+	Signature  string     `json:"signature"`
+	Wallet     string     `json:"wallet"`
+	QuoteID    string     `json:"quoteId"`
+	InputMint  string     `json:"inputMint"`
+	OutputMint string     `json:"outputMint"`
+	InAmount   string     `json:"inAmount"`
+	OutAmount  string     `json:"outAmount"`
+	Status     SellStatus `json:"status"`
+	Error      string     `json:"error,omitempty"`
+	CreatedAt  time.Time  `json:"createdAt"`
+	UpdatedAt  time.Time  `json:"updatedAt"`
 }
 
 // Alert is a risk signal raised for a token. Alerts are heuristics, not

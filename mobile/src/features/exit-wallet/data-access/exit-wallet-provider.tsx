@@ -1,123 +1,198 @@
-import { getTransactionDecoder, getTransactionEncoder } from '@solana/kit'
 import { useMobileWallet } from '@wallet-ui/react-native-kit'
-import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useMemo, useState } from 'react'
+import {
+  createContext,
+  type PropsWithChildren,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { createMMKV } from 'react-native-mmkv'
 
 import { useAppCluster } from '@/features/cluster/data-access/cluster-provider'
+import { configureSeekerConnect, type SeekerAvailability } from '@/features/exit-wallet/data-access/seeker-connect'
 import {
-  configureSeekerConnect,
-  type SeekerAvailability,
-  seekerConnect,
-  seekerDisconnect,
-  seekerRestore,
-  seekerSignTransaction,
-  shouldFallBackToMwa,
-} from '@/features/exit-wallet/data-access/seeker-connect'
+  createMwaPort,
+  seekerConnectPort,
+  type WalletProviderPort,
+  type WalletSource,
+} from '@/features/exit-wallet/data-access/wallet-ports'
+import { WalletError, walletErrorMessage } from '@/features/exit-wallet/util/wallet-errors'
 import { env } from '@/lib/config/env'
 
-export type WalletSource = 'seeker-connect' | 'mobile-wallet-adapter'
+export type { WalletSource } from '@/features/exit-wallet/data-access/wallet-ports'
+
+export type WalletStatus = 'restoring' | 'disconnected' | 'connecting' | 'connected'
 
 export interface ExitWallet {
+  status: WalletStatus
   /** Base58 address of the connected account, or null. */
   address: string | null
   source: WalletSource | null
   seekerAvailability: SeekerAvailability | 'checking'
-  isConnecting: boolean
+  /** Last connect/disconnect error, normalized. Cleared on the next attempt. */
+  error: WalletError | null
   connect(): Promise<string>
   disconnect(): Promise<void>
   /**
-   * Ask the user's wallet to sign serialized transaction bytes ON-DEVICE.
-   * Keys never leave the wallet; callers must verify the transaction first
-   * (see verifyUnsignedExitTransaction).
+   * Ask the wallet to sign serialized transaction bytes ON-DEVICE. Only call
+   * after verifyUnsignedExitTransaction and an explicit user confirmation.
    */
   signTransaction(transaction: Uint8Array): Promise<Uint8Array>
+}
+
+const storage = createMMKV({ id: 'exit-wallet' })
+const LAST_SOURCE_KEY = 'lastSource'
+
+function readLastSource(): WalletSource | null {
+  const v = storage.getString(LAST_SOURCE_KEY)
+  return v === 'seeker-connect' || v === 'mobile-wallet-adapter' ? v : null
 }
 
 const ExitWalletContext = createContext<ExitWallet | undefined>(undefined)
 
 /**
- * Unifies Seeker Connect (preferred on Seeker / Android devices where it can
- * reach a wallet) with Mobile Wallet Adapter (fallback, via the template's
- * @wallet-ui provider). Must be rendered inside MobileWalletProvider.
+ * Seeker Connect first (when its native module reports a reachable wallet),
+ * Mobile Wallet Adapter as fallback. Both are adapted to WalletProviderPort,
+ * so the rest of the app sees one interface. Must be inside MobileWalletProvider.
  */
 export function ExitWalletProvider({ children }: PropsWithChildren) {
   const mwa = useMobileWallet()
+  const mwaPort = useMemo(() => createMwaPort(mwa), [mwa])
   const { cluster } = useAppCluster()
-  const [seekerAvailability, setSeekerAvailability] = useState<ExitWallet['seekerAvailability']>('checking')
-  const [seekerAddress, setSeekerAddress] = useState<string | null>(null)
-  const [isConnecting, setIsConnecting] = useState(false)
 
+  const [seekerAvailability, setSeekerAvailability] = useState<ExitWallet['seekerAvailability']>('checking')
+  const [status, setStatus] = useState<WalletStatus>('restoring')
+  const [explicitSession, setSession] = useState<{ address: string; source: WalletSource } | null>(null)
+  const [error, setError] = useState<WalletError | null>(null)
+  const restoredFor = useRef<string | null>(null)
+
+  const seekerUsable = seekerAvailability === 'certified' || seekerAvailability === 'other'
+  const ports = useMemo<Record<WalletSource, WalletProviderPort>>(
+    () => ({ 'seeker-connect': seekerConnectPort, 'mobile-wallet-adapter': mwaPort }),
+    [mwaPort],
+  )
+
+  // Configure Seeker Connect for the active cluster, then restore the last session.
   useEffect(() => {
     let cancelled = false
     void (async () => {
       const availability = await configureSeekerConnect({
         identity: { name: env.appName, uri: env.appIdentityUri },
         chain: cluster.id,
+        associationTimeoutMs: 30_000,
       })
       if (cancelled) return
       setSeekerAvailability(availability)
-      if (availability !== 'unsupported') {
-        const restored = await seekerRestore().catch(() => null)
-        if (!cancelled) setSeekerAddress(restored?.accounts[0]?.address ?? null)
+
+      if (restoredFor.current === cluster.id) return
+      restoredFor.current = cluster.id
+      const preferred = readLastSource()
+      const order: WalletSource[] =
+        preferred === 'mobile-wallet-adapter'
+          ? ['mobile-wallet-adapter', 'seeker-connect']
+          : ['seeker-connect', 'mobile-wallet-adapter']
+      for (const source of order) {
+        if (source === 'seeker-connect' && availability === 'unsupported') continue
+        const address = await ports[source].restore().catch(() => null)
+        if (cancelled) return
+        if (address) {
+          setSession({ address, source })
+          setStatus('connected')
+          return
+        }
       }
+      setStatus('disconnected')
     })()
     return () => {
       cancelled = true
     }
-  }, [cluster.id])
+  }, [cluster.id, ports])
 
-  const mwaAddress = mwa.account ? String(mwa.account.address) : null
-  const address = seekerAddress ?? mwaAddress
-  const source: WalletSource | null = seekerAddress ? 'seeker-connect' : mwaAddress ? 'mobile-wallet-adapter' : null
-  const seekerUsable = seekerAvailability === 'certified' || seekerAvailability === 'other'
+  // MWA restores its own cached account (AsyncStorage) asynchronously, possibly
+  // after our restore pass. Derive it instead of copying it into state.
+  const mwaRestored =
+    !explicitSession && status !== 'connecting' && mwa.account && readLastSource() === 'mobile-wallet-adapter'
+      ? { address: String(mwa.account.address), source: 'mobile-wallet-adapter' as const }
+      : null
+  const session = explicitSession ?? mwaRestored
+  const effectiveStatus: WalletStatus = session ? 'connected' : status === 'connected' ? 'disconnected' : status
 
   const connect = useCallback(async () => {
-    setIsConnecting(true)
+    setError(null)
+    setStatus('connecting')
+    const attempt = async (source: WalletSource) => {
+      const address = await ports[source].connect()
+      storage.set(LAST_SOURCE_KEY, source)
+      setSession({ address, source })
+      setStatus('connected')
+      return address
+    }
     try {
       if (seekerUsable) {
         try {
-          const auth = await seekerConnect()
-          const first = auth.accounts[0]?.address
-          if (!first) throw new Error('Wallet authorized no accounts')
-          setSeekerAddress(first)
-          return first
-        } catch (error) {
-          if (!shouldFallBackToMwa(error)) throw error
+          return await attempt('seeker-connect')
+        } catch (e) {
+          // Fall back to MWA only when Seeker Connect cannot reach a wallet;
+          // a user rejection must not silently open a second wallet prompt.
+          if (!(e instanceof WalletError) || e.code !== 'unavailable') throw e
         }
       }
-      const account = await mwa.connect()
-      return String(account.address)
-    } finally {
-      setIsConnecting(false)
+      return await attempt('mobile-wallet-adapter')
+    } catch (e) {
+      const err = e instanceof WalletError ? e : new WalletError('unknown', 'connect', String(e))
+      setError(err)
+      setStatus('disconnected')
+      throw err
     }
-  }, [mwa, seekerUsable])
+  }, [ports, seekerUsable])
 
   const disconnect = useCallback(async () => {
-    if (seekerAddress) {
-      await seekerDisconnect()
-      setSeekerAddress(null)
+    setError(null)
+    const current = session
+    setSession(null)
+    setStatus('disconnected')
+    storage.remove(LAST_SOURCE_KEY)
+    if (current) {
+      await ports[current.source].disconnect().catch((e: unknown) => {
+        // Local state is already cleared; a failed remote deauthorize is not fatal.
+        console.warn('[wallet] disconnect', e)
+      })
     }
-    if (mwa.account) {
-      await mwa.disconnect()
-    }
-  }, [mwa, seekerAddress])
+  }, [ports, session])
 
   const signTransaction = useCallback(
     async (transaction: Uint8Array) => {
-      if (source === 'seeker-connect') {
-        return seekerSignTransaction(transaction)
+      if (!session) {
+        throw new WalletError('not_connected', 'sign', walletErrorMessage('not_connected', 'sign'))
       }
-      if (source === 'mobile-wallet-adapter') {
-        const signed = await mwa.signTransactions(getTransactionDecoder().decode(transaction))
-        return new Uint8Array(getTransactionEncoder().encode(signed))
+      try {
+        return await ports[session.source].signTransaction(transaction)
+      } catch (e) {
+        if (e instanceof WalletError && e.code === 'session_lost') {
+          setSession(null)
+          setStatus('disconnected')
+        }
+        throw e
       }
-      throw new Error('Connect a wallet first')
     },
-    [mwa, source],
+    [ports, session],
   )
 
   const value = useMemo<ExitWallet>(
-    () => ({ address, source, seekerAvailability, isConnecting, connect, disconnect, signTransaction }),
-    [address, source, seekerAvailability, isConnecting, connect, disconnect, signTransaction],
+    () => ({
+      status: effectiveStatus,
+      address: session?.address ?? null,
+      source: session?.source ?? null,
+      seekerAvailability,
+      error,
+      connect,
+      disconnect,
+      signTransaction,
+    }),
+    [effectiveStatus, session, seekerAvailability, error, connect, disconnect, signTransaction],
   )
 
   return <ExitWalletContext.Provider value={value}>{children}</ExitWalletContext.Provider>

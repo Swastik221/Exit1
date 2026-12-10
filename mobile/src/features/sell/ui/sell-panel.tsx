@@ -1,0 +1,128 @@
+import { Button } from 'heroui-native/button'
+import { Card } from 'heroui-native/card'
+import { Chip } from 'heroui-native/chip'
+import { useState } from 'react'
+import { Linking, Text, View } from 'react-native'
+
+import { useSellFlow, useSellStatus } from '@/features/sell/data-access/use-sell-flow'
+import { formatUnits, portionOfAmount } from '@/features/sell/util/amounts'
+import { ellipsify } from '@/features/wallet/util/ellipsify'
+import type { Holding } from '@/lib/api/types'
+
+const PORTIONS = [25, 50, 100] as const
+const SOL_DECIMALS = 9
+
+function Row({ label, value }: { label: string; value: string }) {
+  return (
+    <View className="flex-row justify-between gap-3">
+      <Text className="text-sm text-neutral-500">{label}</Text>
+      <Text className="flex-1 text-right text-sm text-neutral-900 dark:text-white">{value}</Text>
+    </View>
+  )
+}
+
+export function SellPanel({ holding, symbol }: { holding: Holding; symbol: string }) {
+  const { state, getQuote, approve, reset } = useSellFlow(holding.mint)
+  const [percent, setPercent] = useState<(typeof PORTIONS)[number]>(100)
+  const sell = state.step === 'submitted' ? state.sell : null
+  const status = useSellStatus(sell?.signature ?? null)
+  const liveSell = status.data ?? sell
+  const quote = 'quote' in state ? state.quote : undefined
+
+  return (
+    <Card className="gap-3 p-4">
+      <Card.Title>Exit position</Card.Title>
+      <Card.Description>
+        Balance: {holding.uiAmount} {symbol}. Sells route through Jupiter into SOL and are signed in your wallet.
+      </Card.Description>
+
+      {state.step === 'idle' || state.step === 'quoting' ? (
+        <>
+          <View className="flex-row gap-2">
+            {PORTIONS.map((p) => (
+              <Button
+                className="flex-1"
+                key={p}
+                onPress={() => setPercent(p)}
+                size="sm"
+                variant={percent === p ? 'primary' : 'outline'}
+              >
+                {p === 100 ? 'All' : `${p}%`}
+              </Button>
+            ))}
+          </View>
+          <Button
+            isDisabled={state.step === 'quoting'}
+            onPress={() => void getQuote(portionOfAmount(holding.amount, percent))}
+          >
+            {state.step === 'quoting' ? 'Getting quote…' : 'Get quote'}
+          </Button>
+        </>
+      ) : null}
+
+      {quote && state.step !== 'submitted' ? (
+        <View className="gap-2 rounded-xl border border-neutral-200 p-3 dark:border-neutral-800">
+          <Row label="You sell" value={`${formatUnits(quote.inAmount, holding.decimals)} ${symbol}`} />
+          <Row label="You receive (est.)" value={`${formatUnits(quote.outAmount, SOL_DECIMALS)} SOL`} />
+          <Row label="Minimum received" value={`${formatUnits(quote.minOutAmount, SOL_DECIMALS)} SOL`} />
+          <Row label="Price impact" value={`${(Number(quote.priceImpactPct) * 100).toFixed(2)}%`} />
+          <Row label="Slippage limit" value={`${(quote.slippageBps / 100).toFixed(2)}%`} />
+          <Row label="Route" value={quote.routeLabels.join(' → ') || 'Jupiter'} />
+        </View>
+      ) : null}
+
+      {state.step === 'review' ? (
+        <>
+          <Text className="text-sm text-neutral-600 dark:text-neutral-300">
+            Tapping approve opens your wallet. Review and approve the transaction there — EXIT cannot sign for you.
+          </Text>
+          <Button onPress={() => void approve()}>Approve in wallet</Button>
+          <Button onPress={reset} variant="ghost">
+            Cancel
+          </Button>
+        </>
+      ) : null}
+
+      {state.step === 'preparing' ? <Card.Description>Building and checking the transaction…</Card.Description> : null}
+      {state.step === 'awaiting_wallet' ? (
+        <Card.Description>Waiting for your approval in the wallet app…</Card.Description>
+      ) : null}
+      {state.step === 'submitting' ? <Card.Description>Sending signed transaction…</Card.Description> : null}
+
+      {state.step === 'error' ? (
+        <>
+          <Text className="text-sm text-danger">{state.message}</Text>
+          <Button onPress={reset} variant="outline">
+            {state.retryable ? 'Start over' : 'Close'}
+          </Button>
+        </>
+      ) : null}
+
+      {liveSell ? (
+        <View className="gap-2">
+          <View className="flex-row items-center justify-between">
+            <Text className="font-mono text-neutral-900 dark:text-white">{ellipsify(liveSell.signature, 8)}</Text>
+            <Chip
+              color={liveSell.status === 'failed' ? 'danger' : liveSell.status === 'finalized' ? 'success' : 'default'}
+              size="sm"
+              variant="soft"
+            >
+              {liveSell.status}
+            </Chip>
+          </View>
+          {liveSell.error ? <Text className="text-sm text-danger">{liveSell.error}</Text> : null}
+          <Button
+            onPress={() => void Linking.openURL(`https://solscan.io/tx/${liveSell.signature}`)}
+            size="sm"
+            variant="ghost"
+          >
+            View on Solscan
+          </Button>
+          <Button onPress={reset} size="sm" variant="outline">
+            Done
+          </Button>
+        </View>
+      ) : null}
+    </Card>
+  )
+}

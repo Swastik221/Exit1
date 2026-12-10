@@ -10,6 +10,7 @@ import { ClusterProvider, useAppCluster } from '@/features/cluster/data-access/c
 import { createClusterProps } from '@/features/cluster/data-access/create-cluster-props'
 import { ExitWalletProvider } from '@/features/exit-wallet/data-access/exit-wallet-provider'
 import { configureNotificationHandling } from '@/features/notifications/data-access/push-notifications'
+import { NotificationsController } from '@/features/notifications/notifications-controller'
 import { ShellUiThemeStatusBar } from '@/features/shell/ui/shell-ui-theme-status-bar'
 import { env } from '@/lib/config/env'
 
@@ -40,6 +41,7 @@ function AppWalletProviders({ children }: PropsWithChildren) {
   return (
     <MobileWalletProvider cluster={cluster} identity={identity}>
       <ExitWalletProvider>
+        <NotificationsController />
         <View className="flex-1 bg-white dark:bg-black">
           {children}
           <ShellUiThemeStatusBar />

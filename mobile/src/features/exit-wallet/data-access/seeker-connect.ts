@@ -66,17 +66,6 @@ export async function seekerSignTransaction(transaction: Uint8Array): Promise<Ui
   return signed
 }
 
-/** Seeker Connect errors that mean "try Mobile Wallet Adapter instead". */
-export function shouldFallBackToMwa(error: unknown): boolean {
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
-  return code === 'no-wallet-found' || code === 'not-configured' || code === 'no-activity'
-}
-
-export function isUserCancellation(error: unknown): boolean {
-  const code = typeof error === 'object' && error !== null && 'code' in error ? String(error.code) : ''
-  return code === 'cancelled' || code === 'authorization-declined' || code === 'request-declined'
-}
-
 async function requireModule(): Promise<SeekerModule> {
   const mod = await loadModule()
   if (!mod) {
