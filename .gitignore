@@ -1,0 +1,35 @@
+# --- Secrets: never commit ---
+.env
+.env.*
+!.env.example
+*.pem
+*.p8
+*.p12
+*.jks
+*.keystore
+google-services.json
+GoogleService-Info.plist
+*service-account*.json
+firebase-adminsdk*.json
+
+# --- OS / editors ---
+.DS_Store
+.idea/
+.vscode/*
+!.vscode/extensions.json
+
+# --- Node / Expo (see mobile/.gitignore for more) ---
+node_modules/
+
+# --- Go backend ---
+backend/bin/
+backend/tmp/
+*.test
+coverage.out
+
+# --- Local data ---
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+data/

@@ -1,0 +1,219 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+
+	"github.com/Swastik221/Exit/backend/internal/domain"
+	"github.com/Swastik221/Exit/backend/internal/jupiter"
+	"github.com/Swastik221/Exit/backend/internal/store"
+)
+
+const (
+	wallet = "9WzDXwBbmkg8ZTbNMqUxvQRAyrZzDsGYdLVL9zYtAWWM"
+	other  = "4Nd1mBQtrMJVYVfKf2PJy9NZUZdTAsp7D4xWLs4gDB4T"
+	mint   = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	sol    = "So11111111111111111111111111111111111111112"
+)
+
+type fakeSwap struct {
+	quoteErr  error
+	builtFor  string
+	buildCall int
+}
+
+func (f *fakeSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.Quote, error) {
+	if f.quoteErr != nil {
+		return jupiter.Quote{}, f.quoteErr
+	}
+	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "42",
+		OtherAmountThreshold: "40", SlippageBps: r.SlippageBps, PriceImpactPct: "0.1"}, nil
+}
+
+func (f *fakeSwap) BuildSwapTransaction(_ context.Context, _ jupiter.Quote, user string) (jupiter.SwapTransaction, error) {
+	f.buildCall++
+	f.builtFor = user
+	return jupiter.SwapTransaction{TransactionBase64: "AQID", LastValidBlockHeight: 7}, nil
+}
+
+type harness struct {
+	srv   *Server
+	store *store.Store
+	swap  *fakeSwap
+	now   time.Time
+}
+
+func newHarness(t *testing.T) *harness {
+	t.Helper()
+	st, err := store.Open(context.Background(), ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { st.Close() })
+	h := &harness{store: st, swap: &fakeSwap{}, now: time.Date(2026, 12, 10, 12, 0, 0, 0, time.UTC)}
+	h.srv = New(Options{
+		Store: st, Swap: h.swap, DefaultExitMint: sol, DefaultSlippageBps: 300, QuoteTTL: 30 * time.Second,
+		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Now:    func() time.Time { return h.now },
+	})
+	return h
+}
+
+func (h *harness) do(t *testing.T, method, path string, body any) (*httptest.ResponseRecorder, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	if body != nil {
+		json.NewEncoder(&buf).Encode(body)
+	}
+	rec := httptest.NewRecorder()
+	h.srv.ServeHTTP(rec, httptest.NewRequest(method, path, &buf))
+	var out map[string]any
+	if rec.Body.Len() > 0 {
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("response is not JSON: %s", rec.Body.String())
+		}
+	}
+	return rec, out
+}
+
+func errCode(out map[string]any) string {
+	e, _ := out["error"].(map[string]any)
+	s, _ := e["code"].(string)
+	return s
+}
+
+func TestHealth(t *testing.T) {
+	h := newHarness(t)
+	rec, out := h.do(t, "GET", "/healthz", nil)
+	if rec.Code != 200 || out["status"] != "ok" || out["database"] != "ok" {
+		t.Fatalf("health = %d %v", rec.Code, out)
+	}
+	if rec.Header().Get("X-Request-ID") == "" {
+		t.Fatal("missing X-Request-ID")
+	}
+}
+
+func TestUnknownRouteUsesErrorEnvelope(t *testing.T) {
+	rec, out := newHarness(t).do(t, "GET", "/nope", nil)
+	if rec.Code != 404 || errCode(out) != CodeNotFound {
+		t.Fatalf("got %d %v", rec.Code, out)
+	}
+}
+
+func TestRegisterDeviceValidation(t *testing.T) {
+	h := newHarness(t)
+	cases := []map[string]any{
+		{"wallet": "bad", "pushToken": "t", "platform": "android"},
+		{"wallet": wallet, "pushToken": "", "platform": "android"},
+		{"wallet": wallet, "pushToken": "t", "platform": "windows"},
+		{"wallet": wallet, "pushToken": "t", "platform": "android", "privateKey": "x"}, // unknown field rejected
+	}
+	for i, c := range cases {
+		if rec, out := h.do(t, "POST", "/v1/devices", c); rec.Code != 400 || errCode(out) != CodeInvalidRequest {
+			t.Errorf("case %d: got %d %v", i, rec.Code, out)
+		}
+	}
+	rec, out := h.do(t, "POST", "/v1/devices", map[string]any{"wallet": wallet, "pushToken": "tok", "platform": "android"})
+	if rec.Code != 200 || out["wallet"] != wallet {
+		t.Fatalf("register = %d %v", rec.Code, out)
+	}
+}
+
+func TestWatchlistAndAlerts(t *testing.T) {
+	h := newHarness(t)
+	base := "/v1/wallets/" + wallet
+
+	if rec, _ := h.do(t, "POST", base+"/watchlist", map[string]any{"mint": mint}); rec.Code != 201 {
+		t.Fatalf("add = %d", rec.Code)
+	}
+	rec, out := h.do(t, "GET", base+"/watchlist", nil)
+	if items := out["items"].([]any); rec.Code != 200 || len(items) != 1 {
+		t.Fatalf("list = %d %v", rec.Code, out)
+	}
+
+	if _, err := h.store.InsertAlert(context.Background(), mint, domain.RiskCritical, "liquidity removed"); err != nil {
+		t.Fatal(err)
+	}
+	_, out = h.do(t, "GET", base+"/alerts?limit=10", nil)
+	if items := out["items"].([]any); len(items) != 1 {
+		t.Fatalf("alerts = %v", out)
+	}
+	if rec, _ := h.do(t, "GET", base+"/alerts?limit=0", nil); rec.Code != 400 {
+		t.Fatalf("limit=0 should be 400, got %d", rec.Code)
+	}
+
+	if rec, _ := h.do(t, "DELETE", base+"/watchlist/"+mint, nil); rec.Code != 204 {
+		t.Fatalf("delete = %d", rec.Code)
+	}
+	if rec, out := h.do(t, "DELETE", base+"/watchlist/"+mint, nil); rec.Code != 404 || errCode(out) != CodeNotFound {
+		t.Fatalf("second delete = %d %v", rec.Code, out)
+	}
+	_, out = h.do(t, "GET", base+"/watchlist", nil)
+	if items := out["items"].([]any); len(items) != 0 {
+		t.Fatalf("watchlist should be empty JSON array, got %v", out)
+	}
+}
+
+func TestExitQuoteAndUnsignedTransaction(t *testing.T) {
+	h := newHarness(t)
+	rec, q := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+	if rec.Code != 200 || q["outputMint"] != sol || q["slippageBps"].(float64) != 300 || q["quoteId"] == "" {
+		t.Fatalf("quote = %d %v", rec.Code, q)
+	}
+	id := q["quoteId"].(string)
+
+	// Another wallet cannot redeem this quote.
+	if rec, out := h.do(t, "POST", "/v1/exit/transaction", map[string]any{"wallet": other, "quoteId": id}); rec.Code != 410 || errCode(out) != CodeQuoteExpired {
+		t.Fatalf("foreign wallet = %d %v", rec.Code, out)
+	}
+
+	// take() consumed it above, so get a fresh one.
+	_, q = h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+	id = q["quoteId"].(string)
+	rec, tx := h.do(t, "POST", "/v1/exit/transaction", map[string]any{"wallet": wallet, "quoteId": id})
+	if rec.Code != 200 || tx["transactionBase64"] != "AQID" || h.swap.builtFor != wallet {
+		t.Fatalf("tx = %d %v", rec.Code, tx)
+	}
+	// Single use.
+	if rec, _ := h.do(t, "POST", "/v1/exit/transaction", map[string]any{"wallet": wallet, "quoteId": id}); rec.Code != 410 {
+		t.Fatalf("reuse should be 410, got %d", rec.Code)
+	}
+}
+
+func TestExitQuoteExpires(t *testing.T) {
+	h := newHarness(t)
+	_, q := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+	h.now = h.now.Add(31 * time.Second)
+	if rec, _ := h.do(t, "POST", "/v1/exit/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]}); rec.Code != 410 {
+		t.Fatalf("expired quote should be 410, got %d", rec.Code)
+	}
+	if h.swap.buildCall != 0 {
+		t.Fatal("must not build a transaction for an expired quote")
+	}
+}
+
+func TestExitQuoteValidationAndUpstream(t *testing.T) {
+	h := newHarness(t)
+	bad := []map[string]any{
+		{"wallet": wallet, "inputMint": mint, "amount": "0"},
+		{"wallet": wallet, "inputMint": sol, "amount": "1"}, // same as default output
+		{"wallet": wallet, "inputMint": mint, "amount": "1", "slippageBps": 9000},
+	}
+	for i, b := range bad {
+		if rec, _ := h.do(t, "POST", "/v1/exit/quote", b); rec.Code != 400 {
+			t.Errorf("case %d: got %d", i, rec.Code)
+		}
+	}
+	h.swap.quoteErr = errors.New("boom")
+	if rec, out := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1"}); rec.Code != http.StatusBadGateway || errCode(out) != CodeUpstreamFailure {
+		t.Fatalf("upstream = %d %v", rec.Code, out)
+	}
+}
