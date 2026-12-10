@@ -61,7 +61,8 @@ export function TokenUiIntelligence({ intel }: { intel: Intelligence }) {
 
       {intel.exit.estimates.length > 0 ? (
         <Text className="text-xs text-neutral-600 dark:text-neutral-300">
-          Est. exit cost: {intel.exit.estimates.map((e) => `${usd(e.sizeUsd)} → ${e.costPct.toFixed(1)}%`).join(' · ')}
+          EXIT pool-model exit cost (not an execution quote; Jupiter may use venues this model does not see):{' '}
+          {intel.exit.estimates.map((e) => `${usd(e.sizeUsd)} → ${e.costPct.toFixed(1)}%`).join(' · ')}
         </Text>
       ) : null}
 

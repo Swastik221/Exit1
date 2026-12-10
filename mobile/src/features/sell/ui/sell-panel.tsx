@@ -6,6 +6,7 @@ import { Linking, Text, View } from 'react-native'
 
 import { useSellFlow, useSellStatus } from '@/features/sell/data-access/use-sell-flow'
 import { formatUnits, portionOfAmount } from '@/features/sell/util/amounts'
+import { explorerTxUrl } from '@/features/sell/util/explorer'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import type { Holding } from '@/lib/api/types'
 
@@ -29,7 +30,11 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
   const liveSell = status.data ?? sell
   const quote = 'quote' in state ? state.quote : undefined
   const needsAck = !!quote?.assessment?.requiresAcknowledgement
-  const [acknowledged, setAcknowledged] = useState(false)
+  // Acknowledgement belongs to ONE quote: a new quote starts unacknowledged.
+  const [ackQuoteId, setAckQuoteId] = useState<string | null>(null)
+  const acknowledged = !!quote && ackQuoteId === quote.quoteId
+  const setAcknowledged = (toggle: (a: boolean) => boolean) =>
+    setAckQuoteId(quote && toggle(acknowledged) ? quote.quoteId : null)
 
   return (
     <Card className="gap-3 p-4">
@@ -72,7 +77,7 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
           <Row label="Route" value={quote.routeLabels.join(' → ') || 'Jupiter'} />
           {quote.assessment?.engineCostPct != null && quote.assessment.quotedCostPct != null ? (
             <Row
-              label="Cost: quote / EXIT model"
+              label="Cost: Jupiter quote / EXIT pool model"
               value={`${quote.assessment.quotedCostPct.toFixed(2)}% / ${quote.assessment.engineCostPct.toFixed(2)}%`}
             />
           ) : null}
@@ -108,7 +113,7 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
           </Button>
           <Button
             onPress={() => {
-              setAcknowledged(false)
+              setAckQuoteId(null)
               reset()
             }}
             variant="ghost"
@@ -146,12 +151,23 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
             </Chip>
           </View>
           {liveSell.error ? <Text className="text-sm text-danger">{liveSell.error}</Text> : null}
+          {liveSell.status === 'submitted' || liveSell.status === 'confirmed' ? (
+            <Text className="text-xs text-neutral-500">
+              {liveSell.status === 'submitted'
+                ? 'Sent to the network, waiting for confirmation. A sent transaction can still fail; do not assume it succeeded.'
+                : 'Confirmed; waiting for finalization.'}
+            </Text>
+          ) : null}
           <Button
-            onPress={() => void Linking.openURL(`https://solscan.io/tx/${liveSell.signature}`)}
+            isDisabled={!explorerTxUrl(liveSell.signature)}
+            onPress={() => {
+              const url = explorerTxUrl(liveSell.signature, 'mainnet')
+              if (url) void Linking.openURL(url)
+            }}
             size="sm"
             variant="ghost"
           >
-            View on Solscan
+            View on Solscan (mainnet)
           </Button>
           <Button onPress={reset} size="sm" variant="outline">
             Done

@@ -206,6 +206,12 @@ type UnsignedExitTransaction struct {
 	Wallet               string `json:"wallet"`
 	TransactionBase64    string `json:"transactionBase64"`
 	LastValidBlockHeight uint64 `json:"lastValidBlockHeight"`
+	// M5: the transaction is built from the REVIEWED quote, so this minimum
+	// (what the user saw) is enforced on-chain. Before building, EXIT
+	// re-quotes; RevalidatedOutAmount is that fresh estimate.
+	MinOutAmount         string    `json:"minOutAmount"`
+	RevalidatedOutAmount string    `json:"revalidatedOutAmount"`
+	RevalidatedAt        time.Time `json:"revalidatedAt"`
 }
 
 var (

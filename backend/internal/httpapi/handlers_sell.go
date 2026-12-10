@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"errors"
+	"math/big"
 	"net/http"
 	"strings"
 
@@ -134,6 +135,22 @@ func (s *Server) sellTransaction(w http.ResponseWriter, r *http.Request) error {
 	if !ok {
 		return &APIError{Status: http.StatusGone, Code: CodeQuoteExpired, Message: "quote expired or unknown; request a new quote"}
 	}
+
+	// Re-validate against a FRESH quote before building. The transaction is
+	// still built from the reviewed quote (its minimum is what the user saw and
+	// is enforced on-chain); the fresh quote only decides whether proceeding is
+	// still sound. The reviewed quote is consumed either way.
+	fresh, err := s.swap.Quote(r.Context(), jupiter.QuoteRequest{InputMint: cached.quote.InputMint,
+		OutputMint: cached.quote.OutputMint, Amount: cached.quote.InAmount, SlippageBps: cached.quote.SlippageBps})
+	if errors.Is(err, jupiter.ErrNoRoute) {
+		return &APIError{Status: http.StatusConflict, Code: CodeQuoteChanged, Message: "no route is available any more; request a new quote"}
+	}
+	if err != nil {
+		return upstream("could not re-validate the quote", err)
+	}
+	if reason := quoteDrift(cached, fresh, s.execCfg); reason != "" {
+		return &APIError{Status: http.StatusConflict, Code: CodeQuoteChanged, Message: reason + "; review the new quote before approving"}
+	}
 	tx, err := s.swap.BuildSwapTransaction(r.Context(), cached.quote, req.Wallet)
 	if err != nil {
 		return upstream("could not build the swap transaction", err)
@@ -148,8 +165,33 @@ func (s *Server) sellTransaction(w http.ResponseWriter, r *http.Request) error {
 		Wallet:               req.Wallet,
 		TransactionBase64:    tx.TransactionBase64,
 		LastValidBlockHeight: tx.LastValidBlockHeight,
+		MinOutAmount:         cached.quote.OtherAmountThreshold,
+		RevalidatedOutAmount: fresh.OutAmount,
+		RevalidatedAt:        s.now().UTC(),
 	})
 	return nil
+}
+
+// quoteDrift explains why a fresh quote makes the reviewed one unsafe to
+// execute, or returns "" if proceeding is still sound:
+//   - the fresh expected output is below the reviewed minimum (the transaction
+//     would most likely fail on-chain, or the market has moved against the user);
+//   - the fresh quote crosses an acknowledgement threshold the reviewed one did not.
+func quoteDrift(reviewed cachedQuote, fresh jupiter.Quote, cfg execution.Config) string {
+	freshOut, ok1 := new(big.Int).SetString(fresh.OutAmount, 10)
+	minOut, ok2 := new(big.Int).SetString(reviewed.quote.OtherAmountThreshold, 10)
+	if !ok1 || !ok2 {
+		return "the quote could not be re-validated"
+	}
+	if freshOut.Cmp(minOut) < 0 {
+		return "the price moved below the minimum you reviewed"
+	}
+	if !reviewed.requiresAck {
+		if a := execution.Assess(fresh, nil, nil, cfg); a.RequiresAck {
+			return "price impact increased past the warning threshold since you reviewed"
+		}
+	}
+	return ""
 }
 
 type SellSubmitRequest struct {
