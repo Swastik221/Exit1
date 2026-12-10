@@ -25,8 +25,10 @@ type Config struct {
 	HTTPAddr string
 	DBPath   string
 
-	CoinGeckoBaseURL string
-	CoinGeckoAPIKey  string // secret
+	CoinGeckoBaseURL     string
+	CoinGeckoAPIKey      string // secret; empty => free GeckoTerminal API (development only)
+	GeckoTerminalBaseURL string
+	MarketRatePerMin     int // client-side request budget (0 = mode default: 25 public / 250 pro)
 
 	JupiterBaseURL string
 	JupiterAPIKey  string // secret (optional, depends on Jupiter tier)
@@ -36,6 +38,34 @@ type Config struct {
 	FCMCredentialsFile string // path to Firebase service-account JSON (secret file)
 
 	DemoEnabled bool // POST /v1/demo/start (default: on in development, off in production)
+
+	// Liquidity engine (M3)
+	MonitorEnabled     bool
+	PollInterval       time.Duration
+	MonitorConcurrency int
+	SnapshotRetention  time.Duration
+	StaleAfter         time.Duration
+	RiskElevated       [3]float64 // 5m, 15m, 1h withdrawal % thresholds
+	RiskSignificant    [3]float64
+	RiskCritical       [3]float64
+	SafeExitMaxCostPct float64
+
+	// Wallet authentication (M4)
+	AuthRequired      bool
+	AuthDomain        string
+	AuthURI           string
+	AuthChainID       string
+	SessionTTL        time.Duration
+	NonceTTL          time.Duration
+	AuthRatePerMin    int
+	TrustProxyHeaders bool
+
+	// Execution quote safety margins (M4)
+	JupiterPriceURL     string
+	QuoteImpactWarnPct  float64
+	QuoteImpactAckPct   float64
+	QuoteCostAckPct     float64
+	QuoteModelMarginPct float64
 
 	DefaultExitMint    string // token users exit into (SOL by default)
 	DefaultSlippageBps int
@@ -53,16 +83,17 @@ func Load(envFile string) (Config, error) {
 	}
 
 	c := Config{
-		Env:                get("EXIT_ENV", "development"),
-		HTTPAddr:           get("EXIT_HTTP_ADDR", ":8080"),
-		DBPath:             get("EXIT_DB_PATH", "./data/exit.db"),
-		CoinGeckoBaseURL:   strings.TrimRight(get("COINGECKO_BASE_URL", "https://pro-api.coingecko.com/api/v3"), "/"),
-		CoinGeckoAPIKey:    os.Getenv("COINGECKO_API_KEY"),
-		JupiterBaseURL:     strings.TrimRight(get("JUPITER_BASE_URL", "https://api.jup.ag/swap/v1"), "/"),
-		JupiterAPIKey:      os.Getenv("JUPITER_API_KEY"),
-		SolanaRPCURL:       get("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com"),
-		FCMCredentialsFile: os.Getenv("FCM_CREDENTIALS_FILE"),
-		DefaultExitMint:    get("EXIT_DEFAULT_EXIT_MINT", MintWrappedSOL),
+		Env:                  get("EXIT_ENV", "development"),
+		HTTPAddr:             get("EXIT_HTTP_ADDR", ":8080"),
+		DBPath:               get("EXIT_DB_PATH", "./data/exit.db"),
+		CoinGeckoBaseURL:     strings.TrimRight(get("COINGECKO_BASE_URL", "https://pro-api.coingecko.com/api/v3"), "/"),
+		CoinGeckoAPIKey:      os.Getenv("COINGECKO_API_KEY"),
+		GeckoTerminalBaseURL: strings.TrimRight(get("GECKOTERMINAL_BASE_URL", "https://api.geckoterminal.com/api/v2"), "/"),
+		JupiterBaseURL:       strings.TrimRight(get("JUPITER_BASE_URL", "https://api.jup.ag/swap/v1"), "/"),
+		JupiterAPIKey:        os.Getenv("JUPITER_API_KEY"),
+		SolanaRPCURL:         get("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com"),
+		FCMCredentialsFile:   os.Getenv("FCM_CREDENTIALS_FILE"),
+		DefaultExitMint:      get("EXIT_DEFAULT_EXIT_MINT", MintWrappedSOL),
 	}
 
 	var err error
@@ -85,6 +116,12 @@ func Load(envFile string) (Config, error) {
 	if c.DemoEnabled, err = strconv.ParseBool(get("EXIT_DEMO_ENABLED", demoDefault)); err != nil {
 		return Config{}, fmt.Errorf("EXIT_DEMO_ENABLED: %w", err)
 	}
+	if err := c.loadEngine(); err != nil {
+		return Config{}, err
+	}
+	if err := c.loadSecurity(); err != nil {
+		return Config{}, err
+	}
 	if c.Env == "production" && c.CoinGeckoAPIKey == "" {
 		return Config{}, errors.New("COINGECKO_API_KEY is required in production")
 	}
@@ -106,6 +143,13 @@ func (c Config) Summary() map[string]string {
 		"fcm_credentials_file": setOrUnset(c.FCMCredentialsFile),
 		"default_exit_mint":    c.DefaultExitMint,
 		"demo_enabled":         strconv.FormatBool(c.DemoEnabled),
+		"market_mode":          c.MarketMode(),
+		"monitor_enabled":      strconv.FormatBool(c.MonitorEnabled),
+		"auth_required":        strconv.FormatBool(c.AuthRequired),
+		"auth_domain":          c.AuthDomain,
+		"session_ttl":          c.SessionTTL.String(),
+		"poll_interval":        c.PollInterval.String(),
+		"risk_thresholds":      fmt.Sprintf("elevated=%v significant=%v critical=%v", c.RiskElevated, c.RiskSignificant, c.RiskCritical),
 	}
 }
 
@@ -164,4 +208,129 @@ func loadDotEnv(path string) error {
 		}
 	}
 	return s.Err()
+}
+
+// MarketMode reports which market data API is used.
+func (c Config) MarketMode() string {
+	if c.CoinGeckoAPIKey != "" {
+		return "coingecko_pro"
+	}
+	return "geckoterminal_public"
+}
+
+func (c *Config) loadEngine() error {
+	var err error
+	if c.MonitorEnabled, err = strconv.ParseBool(get("EXIT_MONITOR_ENABLED", "true")); err != nil {
+		return fmt.Errorf("EXIT_MONITOR_ENABLED: %w", err)
+	}
+	durations := []struct {
+		key, def string
+		dst      *time.Duration
+		min      time.Duration
+	}{
+		{"EXIT_POLL_INTERVAL", "60s", &c.PollInterval, 10 * time.Second},
+		{"EXIT_SNAPSHOT_RETENTION", "72h", &c.SnapshotRetention, 24 * time.Hour},
+		{"EXIT_STALE_AFTER", "5m", &c.StaleAfter, time.Minute},
+	}
+	for _, d := range durations {
+		if *d.dst, err = time.ParseDuration(get(d.key, d.def)); err != nil {
+			return fmt.Errorf("%s: %w", d.key, err)
+		}
+		if *d.dst < d.min {
+			return fmt.Errorf("%s must be at least %s", d.key, d.min)
+		}
+	}
+	if c.MonitorConcurrency, err = getInt("EXIT_MONITOR_CONCURRENCY", 2); err != nil || c.MonitorConcurrency < 1 || c.MonitorConcurrency > 16 {
+		return fmt.Errorf("EXIT_MONITOR_CONCURRENCY must be 1..16")
+	}
+	if c.MarketRatePerMin, err = getInt("COINGECKO_RATE_PER_MIN", 0); err != nil || c.MarketRatePerMin < 0 {
+		return fmt.Errorf("COINGECKO_RATE_PER_MIN must be ≥ 0")
+	}
+	thresholds := []struct {
+		key, def string
+		dst      *[3]float64
+	}{
+		{"EXIT_RISK_ELEVATED", "10,15,20", &c.RiskElevated},
+		{"EXIT_RISK_SIGNIFICANT", "20,30,40", &c.RiskSignificant},
+		{"EXIT_RISK_CRITICAL", "35,50,65", &c.RiskCritical},
+	}
+	for _, t := range thresholds {
+		parts := strings.Split(get(t.key, t.def), ",")
+		if len(parts) != 3 {
+			return fmt.Errorf("%s must be three comma-separated percentages (5m,15m,1h)", t.key)
+		}
+		for i, p := range parts {
+			v, err := strconv.ParseFloat(strings.TrimSpace(p), 64)
+			if err != nil || v <= 0 || v > 100 {
+				return fmt.Errorf("%s: invalid percentage %q", t.key, p)
+			}
+			t.dst[i] = v
+		}
+	}
+	for i := 0; i < 3; i++ {
+		if !(c.RiskElevated[i] < c.RiskSignificant[i] && c.RiskSignificant[i] < c.RiskCritical[i]) {
+			return fmt.Errorf("risk thresholds must increase elevated < significant < critical for each window")
+		}
+	}
+	v, err := strconv.ParseFloat(get("EXIT_SAFE_EXIT_MAX_COST_PCT", "2"), 64)
+	if err != nil || v <= 0 || v >= 50 {
+		return fmt.Errorf("EXIT_SAFE_EXIT_MAX_COST_PCT must be in (0, 50)")
+	}
+	c.SafeExitMaxCostPct = v
+	return nil
+}
+
+func (c *Config) loadSecurity() error {
+	var err error
+	if c.AuthRequired, err = strconv.ParseBool(get("EXIT_AUTH_REQUIRED", "true")); err != nil {
+		return fmt.Errorf("EXIT_AUTH_REQUIRED: %w", err)
+	}
+	c.AuthDomain = get("EXIT_AUTH_DOMAIN", "example.com")
+	c.AuthURI = get("EXIT_AUTH_URI", "https://"+c.AuthDomain)
+	c.AuthChainID = get("EXIT_AUTH_CHAIN_ID", "mainnet")
+	if c.SessionTTL, err = time.ParseDuration(get("EXIT_SESSION_TTL", "12h")); err != nil || c.SessionTTL < 5*time.Minute || c.SessionTTL > 7*24*time.Hour {
+		return fmt.Errorf("EXIT_SESSION_TTL must be between 5m and 168h")
+	}
+	if c.NonceTTL, err = time.ParseDuration(get("EXIT_NONCE_TTL", "5m")); err != nil || c.NonceTTL < 30*time.Second || c.NonceTTL > 15*time.Minute {
+		return fmt.Errorf("EXIT_NONCE_TTL must be between 30s and 15m")
+	}
+	if c.AuthRatePerMin, err = getInt("EXIT_AUTH_RATE_PER_MIN", 20); err != nil || c.AuthRatePerMin < 1 {
+		return fmt.Errorf("EXIT_AUTH_RATE_PER_MIN must be ≥ 1")
+	}
+	if c.TrustProxyHeaders, err = strconv.ParseBool(get("EXIT_TRUST_PROXY_HEADERS", "false")); err != nil {
+		return fmt.Errorf("EXIT_TRUST_PROXY_HEADERS: %w", err)
+	}
+	if !strings.HasPrefix(c.AuthURI, "https://") && c.Env == "production" {
+		return fmt.Errorf("EXIT_AUTH_URI must be https in production")
+	}
+	if c.Env == "production" {
+		if !c.AuthRequired {
+			return fmt.Errorf("EXIT_AUTH_REQUIRED=false is not allowed in production")
+		}
+		if c.AuthDomain == "example.com" {
+			return fmt.Errorf("set EXIT_AUTH_DOMAIN to your real domain in production")
+		}
+	}
+
+	c.JupiterPriceURL = strings.TrimRight(get("JUPITER_PRICE_URL", "https://api.jup.ag/price/v3"), "/")
+	pcts := []struct {
+		key, def string
+		dst      *float64
+	}{
+		{"EXIT_QUOTE_IMPACT_WARN_PCT", "5", &c.QuoteImpactWarnPct},
+		{"EXIT_QUOTE_IMPACT_ACK_PCT", "15", &c.QuoteImpactAckPct},
+		{"EXIT_QUOTE_COST_ACK_PCT", "15", &c.QuoteCostAckPct},
+		{"EXIT_QUOTE_MODEL_MARGIN_PCT", "2", &c.QuoteModelMarginPct},
+	}
+	for _, p := range pcts {
+		v, err := strconv.ParseFloat(get(p.key, p.def), 64)
+		if err != nil || v <= 0 || v > 100 {
+			return fmt.Errorf("%s must be a percentage in (0, 100]", p.key)
+		}
+		*p.dst = v
+	}
+	if c.QuoteImpactWarnPct >= c.QuoteImpactAckPct {
+		return fmt.Errorf("EXIT_QUOTE_IMPACT_WARN_PCT must be below EXIT_QUOTE_IMPACT_ACK_PCT")
+	}
+	return nil
 }

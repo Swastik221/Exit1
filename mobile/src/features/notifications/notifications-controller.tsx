@@ -3,9 +3,13 @@ import * as Notifications from 'expo-notifications'
 import { useRootNavigationState, useRouter } from 'expo-router'
 import { useEffect, useState } from 'react'
 
-import { useExitWallet } from '@/features/exit-wallet/data-access/exit-wallet-provider'
+import { useApiWallet } from '@/features/auth/data-access/auth-provider'
+import { useBackendHealth } from '@/features/exit/data-access/exit-queries'
 import { apiPlatform } from '@/features/notifications/data-access/push-notifications'
-import { registerPushToken } from '@/features/notifications/data-access/use-push-registration'
+import {
+  registerPushToken,
+  rememberRegisteredPushToken,
+} from '@/features/notifications/data-access/use-push-registration'
 import { createResponseDeduper, routeForNotificationData } from '@/features/notifications/util/notification-routing'
 import { exitApi } from '@/lib/api/exit-api'
 
@@ -20,7 +24,9 @@ export function NotificationsController() {
   const router = useRouter()
   const navigationReady = !!useRootNavigationState()?.key
   const queryClient = useQueryClient()
-  const { address } = useExitWallet()
+  const health = useBackendHealth()
+  // Device tokens are tied to the AUTHENTICATED wallet (backend derives it from the session).
+  const address = useApiWallet(health.data?.auth)
   const [shouldHandle] = useState(createResponseDeduper)
 
   // Taps (background + foreground) and cold start.
@@ -66,6 +72,7 @@ export function NotificationsController() {
     const sub = Notifications.addPushTokenListener((token) => {
       void exitApi
         .registerDevice({ wallet: address, pushToken: String(token.data), platform: apiPlatform })
+        .then(() => rememberRegisteredPushToken(String(token.data)))
         .catch((e: unknown) => console.warn('[push] token refresh register', e))
     })
     return () => sub.remove()

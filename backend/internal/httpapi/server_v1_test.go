@@ -9,12 +9,16 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/Swastik221/Exit/backend/internal/alerting"
 	"github.com/Swastik221/Exit/backend/internal/coingecko"
 	"github.com/Swastik221/Exit/backend/internal/domain"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
+	"github.com/Swastik221/Exit/backend/internal/market"
+	"github.com/Swastik221/Exit/backend/internal/monitor"
 	"github.com/Swastik221/Exit/backend/internal/push"
 	"github.com/Swastik221/Exit/backend/internal/solana"
 	"github.com/Swastik221/Exit/backend/internal/store"
@@ -43,11 +47,17 @@ func (f *fakeChain) SignatureStatus(context.Context, string) (solana.SignatureSt
 	return f.status, nil
 }
 
-type fakeMarket struct{ pools []coingecko.Pool }
+// fakePools serves two pools for any mint (token is base in P1, quote in P2).
+type fakePools struct{}
 
-func (f fakeMarket) Configured() bool { return true }
-func (f fakeMarket) TokenPools(context.Context, string) ([]coingecko.Pool, error) {
-	return f.pools, nil
+func (fakePools) Mode() coingecko.Mode { return "test" }
+func (fakePools) TokenPools(_ context.Context, mint string) ([]coingecko.Pool, error) {
+	return []coingecko.Pool{
+		{Address: "P1", DEX: "raydium", BaseMint: mint, QuoteMint: sol, BasePriceUSD: 1.5, QuotePriceUSD: 60, ReserveUSD: 1000,
+			VolumeUSD24h: 10, Txns: map[string]coingecko.TxnCounts{"h1": {Buys: 2, Sells: 5}}},
+		{Address: "P2", DEX: "orca", BaseMint: sol, QuoteMint: mint, BasePriceUSD: 60, QuotePriceUSD: 1.4, ReserveUSD: 3000,
+			VolumeUSD24h: 20, Txns: map[string]coingecko.TxnCounts{"h1": {Buys: 1, Sells: 1}}},
+	}, nil
 }
 
 // signingSwap builds a real v0-shaped transaction with the user as fee payer.
@@ -57,6 +67,10 @@ func (s *signingSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.
 	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "9",
 		OtherAmountThreshold: "8", SlippageBps: r.SlippageBps}, nil
 }
+func (s *signingSwap) Prices(context.Context, ...string) (map[string]jupiter.Price, error) {
+	return nil, nil // prices unavailable: assessment must degrade gracefully
+}
+
 func (s *signingSwap) BuildSwapTransaction(_ context.Context, _ jupiter.Quote, user string) (jupiter.SwapTransaction, error) {
 	pub, _ := solana.DecodePublicKey(user)
 	s.msg = append([]byte{0x80, 1, 0, 1, 2}, pub...)
@@ -100,16 +114,22 @@ func newV1(t *testing.T) *v1Harness {
 		notifier: &recNotifier{},
 		pub:      pub, priv: priv, wallet: solana.EncodeBase58(pub),
 	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	clock := func() time.Time { return h.now }
+	engine := monitor.New(st, market.NewIngestor(fakePools{}, time.Nanosecond, clock),
+		&alerting.Service{Store: st, Notifier: h.notifier, Log: log},
+		monitor.Config{Skip: func(m string) bool { return m == DemoMint }}, log, clock)
 	h.srv = New(Options{
 		Store: st, Swap: h.swap, Chain: h.chain, Notifier: h.notifier,
-		Market: fakeMarket{pools: []coingecko.Pool{
-			{Address: "P1", DEX: "raydium", PriceUSD: 1.5, ReserveUSD: 1000, Buys1h: 2, Sells1h: 5},
-			{Address: "P2", DEX: "orca", PriceUSD: 1.4, ReserveUSD: 3000, Buys1h: 1, Sells1h: 1, PriceChange1h: -4},
-		}},
+		Intel: engine, MarketMode: "test",
 		DefaultExitMint: sol, DefaultSlippageBps: 300,
-		DemoEnabled: true, DemoSteps: []DemoStep{{0, domain.RiskHigh, "[Demo] a"}, {0, domain.RiskCritical, "[Demo] b"}},
-		Logger: slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Now:    func() time.Time { return h.now },
+		DemoEnabled: true, DemoSteps: []DemoStep{
+			{LPRemaining: 0.85, Buys: 5, Sells: 40},  // −15% ⇒ elevated
+			{LPRemaining: 0.70, Buys: 2, Sells: 90},  // −30% ⇒ significant
+			{LPRemaining: 0.30, Buys: 0, Sells: 150}, // −70% ⇒ critical
+		},
+		Logger: log,
+		Now:    clock,
 	})
 	return h
 }
@@ -122,7 +142,7 @@ func TestV1DeviceAndHealthModes(t *testing.T) {
 		t.Fatalf("device = %d %v", rec.Code, out)
 	}
 	_, out := h.do(t, "GET", "/healthz", nil)
-	if out["push"] != "test" || out["market"] != "configured" || out["demo"] != true {
+	if out["push"] != "test" || out["market"] != "test" || out["demo"] != true || out["engine"] != true {
 		t.Fatalf("health = %v", out)
 	}
 }
@@ -185,9 +205,23 @@ func TestV1TokenDetail(t *testing.T) {
 	if rec.Code != 200 || out["marketStatus"] != "ok" || out["watch"] == nil || out["risk"] == nil {
 		t.Fatalf("detail = %d %v", rec.Code, out)
 	}
+	// Legacy market block (M2 contract) is still filled, now from the engine.
 	m := out["market"].(map[string]any)
-	if m["liquidityUsd"].(float64) != 4000 || m["topPoolDex"] != "orca" || m["sells1h"].(float64) != 6 {
+	if m["liquidityUsd"].(float64) != 4000 || m["topPoolDex"] != "orca" || m["sells1h"].(float64) != 6 || m["poolCount"].(float64) != 2 {
 		t.Fatalf("market aggregate = %v", m)
+	}
+	// M3 intelligence block.
+	in := out["intelligence"].(map[string]any)
+	cls := in["classification"].(map[string]any)
+	if in["freshness"].(map[string]any)["status"] != "fresh" || cls["status"] != "normal" || in["iceThickness"] == nil {
+		t.Fatalf("intelligence = %v", in)
+	}
+	exit := in["exit"].(map[string]any)
+	if exit["safeExitUsd"] == nil || len(exit["estimates"].([]any)) != 4 {
+		t.Fatalf("exit = %v", exit)
+	}
+	if len(cls["explanation"].([]any)) == 0 {
+		t.Fatal("classification must explain itself")
 	}
 	if _, out := h.do(t, "GET", "/v1/token/"+sol, nil); out["watch"] != nil || out["risk"] != nil {
 		t.Fatalf("unwatched token = %v", out)
@@ -284,29 +318,42 @@ func TestV1SellSubmitRejectsTamperingAndWrongSigner(t *testing.T) {
 	}
 }
 
-func TestV1DemoStartRaisesLabelledAlertsAndPushes(t *testing.T) {
+func TestV1DemoStartRunsThroughEngineWithLabelledAlerts(t *testing.T) {
 	h := newV1(t)
 	h.do(t, "POST", "/v1/device", map[string]any{"wallet": h.wallet, "pushToken": "tok", "platform": "android"})
 
-	rec, out := h.do(t, "POST", "/v1/demo/start", map[string]any{"wallet": h.wallet})
-	if rec.Code != 202 || out["mint"] != DemoMint || out["pushMode"] != "test" {
-		t.Fatalf("demo = %d %v", rec.Code, out)
-	}
-	h.srv.WaitForBackground()
+	for run := 0; run < 2; run++ { // repeatable: a second run resets the scenario
+		h.notifier.msgs = nil
+		rec, out := h.do(t, "POST", "/v1/demo/start", map[string]any{"wallet": h.wallet})
+		if rec.Code != 202 || out["mint"] != DemoMint || out["pushMode"] != "test" {
+			t.Fatalf("demo = %d %v", rec.Code, out)
+		}
+		h.srv.WaitForBackground()
 
-	if len(h.notifier.msgs) != 2 || h.notifier.msgs[1].Level != "critical" || h.notifier.msgs[0].Mint != DemoMint {
-		t.Fatalf("pushes = %+v", h.notifier.msgs)
+		levels := []string{}
+		for _, m := range h.notifier.msgs {
+			levels = append(levels, m.Level)
+			if m.Mint != DemoMint || !strings.HasPrefix(m.Title, "[Demo]") {
+				t.Fatalf("push not labelled: %+v", m)
+			}
+		}
+		if strings.Join(levels, ",") != "elevated,high,critical" {
+			t.Fatalf("run %d escalation = %v", run, levels)
+		}
 	}
+
 	_, detail := h.do(t, "GET", "/v1/token/"+DemoMint+"?wallet="+h.wallet, nil)
-	if detail["demo"] != true || detail["symbol"] != "DEMO" || len(detail["alerts"].([]any)) != 2 {
+	in := detail["intelligence"].(map[string]any)
+	if detail["demo"] != true || in["demo"] != true || in["classification"].(map[string]any)["status"] != "critical" {
 		t.Fatalf("demo detail = %v", detail)
 	}
-	if detail["market"].(map[string]any)["liquidityUsd"].(float64) >= 10000 {
-		t.Fatalf("demo market should reflect critical state: %v", detail["market"])
+	if liq := in["liquidity"].(map[string]any)["usd"].(float64); liq > 60_000 {
+		t.Fatalf("demo liquidity should reflect the pull: %v", liq)
 	}
 	for _, a := range detail["alerts"].([]any) {
-		if r := a.(map[string]any)["reason"].(string); r[:6] != "[Demo]" {
-			t.Fatalf("demo alert not labelled: %q", r)
+		al := a.(map[string]any)
+		if !strings.HasPrefix(al["reason"].(string), "[Demo] Simulated:") || al["source"] != "demo" || al["measurements"] == nil {
+			t.Fatalf("demo alert not labelled or missing measurements: %v", al)
 		}
 	}
 }

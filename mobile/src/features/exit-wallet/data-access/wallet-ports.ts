@@ -5,8 +5,10 @@ import {
   seekerConnect,
   seekerDisconnect,
   seekerRestore,
+  seekerSignMessage,
   seekerSignTransaction,
 } from '@/features/exit-wallet/data-access/seeker-connect'
+import { extractMessageSignature } from '@/features/auth/util/siws'
 import {
   normalizeWalletError,
   type WalletOperation,
@@ -31,6 +33,8 @@ export interface WalletProviderPort {
   disconnect(): Promise<void>
   /** Ask the wallet to sign a serialized transaction. User approves in the wallet UI. */
   signTransaction(transaction: Uint8Array): Promise<Uint8Array>
+  /** Ask the wallet to sign an off-chain message (Sign-In With Solana). Returns the 64-byte signature. */
+  signMessage(address: string, message: Uint8Array): Promise<Uint8Array>
 }
 
 /** Waiting longer than this for the wallet UI is treated as a timeout. */
@@ -58,6 +62,10 @@ export const seekerConnectPort: WalletProviderPort = {
     }),
   disconnect: () => guard('disconnect', 10_000, seekerDisconnect),
   signTransaction: (tx) => guard('sign', SIGN_TIMEOUT_MS, () => seekerSignTransaction(tx)),
+  signMessage: (address, message) =>
+    guard('sign', SIGN_TIMEOUT_MS, async () =>
+      extractMessageSignature(message, await seekerSignMessage(address, message)),
+    ),
 }
 
 type MobileWallet = ReturnType<typeof useMobileWallet>
@@ -74,5 +82,9 @@ export function createMwaPort(mwa: MobileWallet): WalletProviderPort {
         const signed = await mwa.signTransactions(getTransactionDecoder().decode(tx))
         return new Uint8Array(getTransactionEncoder().encode(signed))
       }),
+    signMessage: (_address, message) =>
+      guard('sign', SIGN_TIMEOUT_MS, async () =>
+        extractMessageSignature(message, new Uint8Array(await mwa.signMessages(message))),
+      ),
   }
 }

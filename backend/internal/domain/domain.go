@@ -4,6 +4,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -109,6 +110,10 @@ type TokenDetail struct {
 	Alerts       []Alert      `json:"alerts"`
 	Watch        *Watch       `json:"watch"` // present when ?wallet= watches it
 	Demo         bool         `json:"demo"`
+	// Intelligence (M3): liquidity, trend, risk classification, ice thickness,
+	// exit cost, safe exit size, freshness and explanation. Nil when the
+	// liquidity engine is not running.
+	Intelligence *Intelligence `json:"intelligence"`
 }
 
 type SellStatus string
@@ -138,11 +143,37 @@ type Sell struct {
 // Alert is a risk signal raised for a token. Alerts are heuristics, not
 // predictions or financial advice; Reason must describe the observed data.
 type Alert struct {
-	ID        int64     `json:"id"`
-	Mint      string    `json:"mint"`
-	Level     RiskLevel `json:"level"`
-	Reason    string    `json:"reason"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID           int64           `json:"id"`
+	Mint         string          `json:"mint"`
+	Level        RiskLevel       `json:"level"`
+	Reason       string          `json:"reason"`
+	CreatedAt    time.Time       `json:"createdAt"`
+	Source       string          `json:"source"`                 // "engine" | "demo"
+	Kind         string          `json:"kind,omitempty"`         // threshold_crossing, sudden_withdrawal, …
+	Measurements json.RawMessage `json:"measurements,omitempty"` // values the alert was based on
+	ObservedAt   *time.Time      `json:"observedAt,omitempty"`   // market observation time
+}
+
+// AlertInput is what the alerting service persists and pushes.
+type AlertInput struct {
+	Mint         string
+	Level        RiskLevel
+	Reason       string
+	Source       string
+	Kind         string
+	Measurements map[string]any
+	ObservedAt   *time.Time
+}
+
+// AlertState is the per-token alert engine state (table alert_state).
+type AlertState struct {
+	Mint                string
+	Level               RiskLevel // level classified at the last evaluation ("" = none)
+	LastAlertLevel      RiskLevel
+	LastAlertAt         time.Time
+	LastAlertWithdrawal float64 // max window withdrawal (%) when we last alerted
+	Consecutive         int     // consecutive evaluations with a 5m withdrawal ≥ the deterioration step
+	UpdatedAt           time.Time
 }
 
 // ExitQuote is EXIT's summary of a Jupiter quote. Amounts are base-unit
@@ -158,6 +189,14 @@ type ExitQuote struct {
 	PriceImpactPct string    `json:"priceImpactPct"`
 	RouteLabels    []string  `json:"routeLabels"`
 	ExpiresAt      time.Time `json:"expiresAt"`
+	// M4: freshness, route detail and assessment. The quote is an executable
+	// estimate, not a guarantee: the transaction fails rather than return less
+	// than MinOutAmount.
+	QuotedAt    time.Time        `json:"quotedAt"`
+	ContextSlot uint64           `json:"contextSlot"`
+	Routes      []QuoteRoute     `json:"routes"`
+	Assessment  *QuoteAssessment `json:"assessment"`
+	Disclaimer  string           `json:"disclaimer"`
 }
 
 // UnsignedExitTransaction is a serialized, UNSIGNED transaction for the user's
@@ -229,4 +268,184 @@ func decodeBase58(s string) ([]byte, error) {
 		out = append([]byte{0}, out...)
 	}
 	return out, nil
+}
+
+// ---- Liquidity intelligence (M3) -------------------------------------------
+// Formulas: docs/intelligence.md. All percentages are in percent units
+// (12.5 means 12.5%). Pointers are nil when the value cannot be computed
+// from the available data — never a fabricated zero.
+
+type RiskStatus string
+
+const (
+	StatusNormal           RiskStatus = "normal"
+	StatusElevated         RiskStatus = "elevated"
+	StatusSignificant      RiskStatus = "significant"
+	StatusCritical         RiskStatus = "critical"
+	StatusInsufficientData RiskStatus = "insufficient_data"
+	// StatusStale (M4): data exists but is older than the stale threshold.
+	// In M3 this case was reported as insufficient_data.
+	StatusStale RiskStatus = "stale_data"
+)
+
+type FreshnessStatus string
+
+const (
+	Fresh   FreshnessStatus = "fresh"
+	Stale   FreshnessStatus = "stale"
+	Missing FreshnessStatus = "missing"
+)
+
+type Freshness struct {
+	Status         FreshnessStatus `json:"status"`
+	LastObservedAt *time.Time      `json:"lastObservedAt"`
+	AgeSeconds     *float64        `json:"ageSeconds"`
+	StaleAfterSecs float64         `json:"staleAfterSeconds"`
+}
+
+type ExcludedPool struct {
+	PoolAddress string `json:"poolAddress"`
+	Reason      string `json:"reason"`
+}
+
+type LiquidityNow struct {
+	USD             float64        `json:"usd"`             // Σ pool reserves (both sides), included fresh pools
+	TokenSideUSD    float64        `json:"tokenSideUsd"`    // Σ reserve/2: depth available to absorb sells
+	PriceUSD        *float64       `json:"priceUsd"`        // deepest included pool
+	PoolCount       int            `json:"poolCount"`       // included in aggregates
+	MissingInLatest []string       `json:"missingInLatest"` // pools seen recently but not in the latest fetch (not counted as zero)
+	ExcludedPools   []ExcludedPool `json:"excludedPools"`
+	TopPoolAddress  string         `json:"topPoolAddress"`
+	TopPoolDEX      string         `json:"topPoolDex"`
+	Buys1h          *int           `json:"buys1h"`
+	Sells1h         *int           `json:"sells1h"`
+	Volume24hUSD    *float64       `json:"volume24hUsd"`
+}
+
+// WindowChange compares now with ~Window ago over pools observed at both times.
+type WindowChange struct {
+	Window             string     `json:"window"`           // "5m" | "15m" | "1h"
+	WithdrawalPct      *float64   `json:"withdrawalPct"`    // price-adjusted liquidity removed (negative = added)
+	NominalChangePct   *float64   `json:"nominalChangePct"` // raw USD reserve change (includes price effect)
+	PriceChangePct     *float64   `json:"priceChangePct"`   // token price change
+	Coverage           *float64   `json:"coverage"`         // share of then-liquidity matched now (0..1)
+	ComparedAt         *time.Time `json:"comparedAt"`       // timestamp of the earlier observation
+	InsufficientReason string     `json:"insufficientReason,omitempty"`
+}
+
+type ExitEstimate struct {
+	SizeUSD     float64 `json:"sizeUsd"`
+	SlippagePct float64 `json:"slippagePct"` // price impact
+	CostPct     float64 `json:"costPct"`     // impact + pool fee
+	CostUSD     float64 `json:"costUsd"`
+}
+
+type ExitAnalysis struct {
+	FeeBps         int            `json:"feeBps"`
+	FeeAssumed     bool           `json:"feeAssumed"`
+	Estimates      []ExitEstimate `json:"estimates"`
+	SafeExitUSD    *float64       `json:"safeExitUsd"`    // largest sell with total cost ≤ MaxCostPct
+	SafeExitTokens *float64       `json:"safeExitTokens"` // same, in token units
+	MaxCostPct     float64        `json:"maxCostPct"`
+	Model          string         `json:"model"`
+}
+
+type Abnormality struct {
+	ZScore        *float64 `json:"zScore"`
+	Abnormal      bool     `json:"abnormal"`
+	SamplesUsed   int      `json:"samplesUsed"`
+	BaselineMean  *float64 `json:"baselineMeanPct"`
+	BaselineStdev *float64 `json:"baselineStdevPct"`
+}
+
+type Classification struct {
+	Status      RiskStatus `json:"status"`
+	Level       RiskLevel  `json:"level,omitempty"` // alert level this status maps to ("" for normal/insufficient)
+	Explanation []string   `json:"explanation"`
+	Signals     []string   `json:"signals"` // machine-readable reasons
+}
+
+// DataQuality (M4) states how much the intelligence can be trusted.
+// It never changes the M3 formulas; see docs/intelligence.md "Confidence".
+type DataQuality struct {
+	Confidence       string   `json:"confidence"`       // high | medium | low | none
+	Score            float64  `json:"score"`            // 0..1
+	PoolCoverage     *float64 `json:"poolCoverage"`     // share of recently seen liquidity present in the latest observation
+	WindowsAvailable int      `json:"windowsAvailable"` // windows (of 3) with adequate coverage
+	Reasons          []string `json:"reasons"`
+}
+
+type Intelligence struct {
+	Mint             string         `json:"mint"`
+	ComputedAt       time.Time      `json:"computedAt"`
+	Freshness        Freshness      `json:"freshness"`
+	Liquidity        LiquidityNow   `json:"liquidity"`
+	Trend            []WindowChange `json:"trend"`
+	Abnormal         Abnormality    `json:"abnormalWithdrawal"`
+	PriceVsLiquidity string         `json:"priceVsLiquidity"`
+	Exit             ExitAnalysis   `json:"exit"`
+	StabilityScore   *float64       `json:"stabilityScore"` // 0..100
+	IceThickness     *float64       `json:"iceThickness"`   // 0..100
+	IceLabel         string         `json:"iceLabel"`       // thick | firm | thin | cracking | unknown
+	Classification   Classification `json:"classification"`
+	DataQuality      DataQuality    `json:"dataQuality"`
+	Source           string         `json:"source"`
+	Demo             bool           `json:"demo"`
+	Disclaimer       string         `json:"disclaimer"`
+}
+
+// MaxWithdrawalPct returns the largest known withdrawal across windows (nil if none).
+func (in Intelligence) MaxWithdrawalPct() *float64 {
+	var best *float64
+	for _, w := range in.Trend {
+		if w.WithdrawalPct != nil && (best == nil || *w.WithdrawalPct > *best) {
+			v := *w.WithdrawalPct
+			best = &v
+		}
+	}
+	return best
+}
+
+// Window returns the trend entry for a window label, if present.
+func (in Intelligence) Window(label string) (WindowChange, bool) {
+	for _, w := range in.Trend {
+		if w.Window == label {
+			return w, true
+		}
+	}
+	return WindowChange{}, false
+}
+
+// ---- Execution quotes (M4) -----------------------------------------------------
+
+// QuoteRoute is one hop/split of a Jupiter route.
+type QuoteRoute struct {
+	Label     string  `json:"label"`
+	AMMKey    string  `json:"ammKey"`
+	Percent   float64 `json:"percent"`
+	InAmount  string  `json:"inAmount"`
+	OutAmount string  `json:"outAmount"`
+	FeeAmount *string `json:"feeAmount,omitempty"`
+	FeeMint   *string `json:"feeMint,omitempty"`
+}
+
+type QuoteWarning struct {
+	Code                    string `json:"code"`
+	Message                 string `json:"message"`
+	RequiresAcknowledgement bool   `json:"requiresAcknowledgement"`
+}
+
+// QuoteAssessment compares an executable Jupiter quote with EXIT's pool-model
+// estimate. The Jupiter quote is authoritative; the estimate is context only.
+type QuoteAssessment struct {
+	InputUSD          *float64       `json:"inputUsd"`       // input value at Jupiter USD prices
+	OutputUSD         *float64       `json:"outputUsd"`      // quoted output value at Jupiter USD prices
+	QuotedCostPct     *float64       `json:"quotedCostPct"`  // 1 − outputUsd/inputUsd (impact + fees + price-source spread)
+	PriceImpactPct    *float64       `json:"priceImpactPct"` // Jupiter's reported impact, percent
+	EngineCostPct     *float64       `json:"engineCostPct"`  // EXIT CPMM estimate for the same USD size
+	DivergencePct     *float64       `json:"divergencePct"`  // quotedCostPct − engineCostPct (percentage points)
+	RiskStatus        RiskStatus     `json:"riskStatus,omitempty"`
+	Warnings          []QuoteWarning `json:"warnings"`
+	RequiresAck       bool           `json:"requiresAcknowledgement"`
+	PricesUnavailable bool           `json:"pricesUnavailable"`
 }

@@ -272,6 +272,12 @@ func (s *Store) TokensByMint(ctx context.Context, mints []string) (map[string]do
 	return out, nil
 }
 
+// DeleteDevice removes a push token only if it belongs to wallet.
+func (s *Store) DeleteDevice(ctx context.Context, wallet, pushToken string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE wallet = ? AND push_token = ?`, wallet, pushToken)
+	return err
+}
+
 func (s *Store) DeleteDeviceByToken(ctx context.Context, pushToken string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE push_token = ?`, pushToken)
 	return err
@@ -307,68 +313,4 @@ func (s *Store) UpdateSellStatus(ctx context.Context, signature string, status d
 	_, err := s.db.ExecContext(ctx, `UPDATE sells SET status = ?, error = ?, updated_at = ? WHERE signature = ?`,
 		status, errMsg, s.now().Unix(), signature)
 	return err
-}
-
-func (s *Store) InsertAlert(ctx context.Context, mint string, level domain.RiskLevel, reason string) (domain.Alert, error) {
-	if !level.Valid() {
-		return domain.Alert{}, fmt.Errorf("invalid risk level %q", level)
-	}
-	now := s.now().UTC().Truncate(time.Second)
-	res, err := s.db.ExecContext(ctx, `INSERT INTO alerts (mint, level, reason, created_at) VALUES (?, ?, ?, ?)`, mint, level, reason, now.Unix())
-	if err != nil {
-		return domain.Alert{}, err
-	}
-	id, _ := res.LastInsertId()
-	return domain.Alert{ID: id, Mint: mint, Level: level, Reason: reason, CreatedAt: now}, nil
-}
-
-// AlertsForWallet returns the most recent alerts for tokens the wallet watches.
-func (s *Store) AlertsForWallet(ctx context.Context, wallet string, limit int) ([]domain.Alert, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 50
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT a.id, a.mint, a.level, a.reason, a.created_at
-		FROM alerts a JOIN watches w ON w.mint = a.mint
-		WHERE w.wallet = ? ORDER BY a.created_at DESC, a.id DESC LIMIT ?`, wallet, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []domain.Alert{}
-	for rows.Next() {
-		var a domain.Alert
-		var created int64
-		if err := rows.Scan(&a.ID, &a.Mint, &a.Level, &a.Reason, &created); err != nil {
-			return nil, err
-		}
-		a.CreatedAt = time.Unix(created, 0).UTC()
-		out = append(out, a)
-	}
-	return out, rows.Err()
-}
-
-// AlertsForMint returns the most recent alerts for one token.
-func (s *Store) AlertsForMint(ctx context.Context, mint string, limit int) ([]domain.Alert, error) {
-	if limit <= 0 || limit > 200 {
-		limit = 20
-	}
-	rows, err := s.db.QueryContext(ctx, `
-		SELECT id, mint, level, reason, created_at FROM alerts
-		WHERE mint = ? ORDER BY created_at DESC, id DESC LIMIT ?`, mint, limit)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	out := []domain.Alert{}
-	for rows.Next() {
-		var a domain.Alert
-		var created int64
-		if err := rows.Scan(&a.ID, &a.Mint, &a.Level, &a.Reason, &created); err != nil {
-			return nil, err
-		}
-		a.CreatedAt = time.Unix(created, 0).UTC()
-		out = append(out, a)
-	}
-	return out, rows.Err()
 }

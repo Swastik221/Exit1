@@ -16,7 +16,7 @@ type HoldingsResponse struct {
 }
 
 func (s *Server) walletHoldings(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}
@@ -60,6 +60,11 @@ func (s *Server) walletHoldings(w http.ResponseWriter, r *http.Request) error {
 }
 
 // tokenDetail: GET /v1/token/{mint}?wallet=<optional>
+//
+// Intelligence comes from the monitor's stored computation. If it is missing
+// or older than the stale threshold, the token is refreshed on demand (bounded
+// by a timeout); if that fails the last known result is returned with its
+// freshness status rather than an error.
 func (s *Server) tokenDetail(w http.ResponseWriter, r *http.Request) error {
 	mint := r.PathValue("mint")
 	if err := domain.ValidateAddress(mint); err != nil {
@@ -79,10 +84,9 @@ func (s *Server) tokenDetail(w http.ResponseWriter, r *http.Request) error {
 		detail.Risk = &alerts[0]
 	}
 
-	if wallet := r.URL.Query().Get("wallet"); wallet != "" {
-		if err := domain.ValidateAddress(wallet); err != nil {
-			return badRequest("wallet: " + err.Error())
-		}
+	// Watch status is private: only for the signed-in wallet (or the named
+	// wallet in development mode without auth).
+	if wallet := s.optionalIdentity(r); wallet != "" {
 		watch, err := s.store.FindWatch(ctx, wallet, mint)
 		switch {
 		case err == nil:
@@ -92,40 +96,67 @@ func (s *Server) tokenDetail(w http.ResponseWriter, r *http.Request) error {
 		}
 	}
 
-	detail.Market, detail.MarketStatus = s.marketFor(ctx, mint, detail.Risk)
+	if in, ok := s.intelligenceFor(ctx, mint); ok {
+		detail.Intelligence = &in
+		detail.Market, detail.MarketStatus = legacyMarket(in)
+	} else if s.intel == nil {
+		detail.MarketStatus = domain.MarketNotConfigured
+	} else {
+		detail.MarketStatus = domain.MarketUnavailable
+	}
 	writeJSON(w, http.StatusOK, detail)
 	return nil
 }
 
-func (s *Server) marketFor(ctx context.Context, mint string, latest *domain.Alert) (*domain.Market, domain.MarketStatus) {
-	if mint == DemoMint {
-		return demoMarket(latest, s.now()), domain.MarketOK
+func (s *Server) intelligenceFor(ctx context.Context, mint string) (domain.Intelligence, bool) {
+	if s.intel == nil {
+		return domain.Intelligence{}, false
 	}
-	if s.market == nil || !s.market.Configured() {
-		return nil, domain.MarketNotConfigured
+	stored, err := s.store.LatestIntel(ctx, mint)
+	found := err == nil
+	fresh := found && s.now().Sub(stored.ComputedAt) <= s.intelStaleAfter
+	if fresh || mint == DemoMint {
+		return stored, found
 	}
-	ctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+	rctx, cancel := context.WithTimeout(ctx, 8*time.Second)
 	defer cancel()
-	pools, err := s.market.TokenPools(ctx, mint)
-	if err != nil {
-		s.log.Warn("market data", "mint", mint, "err", err)
-		return nil, domain.MarketUnavailable
+	refreshed, err := s.intel.Refresh(rctx, mint)
+	if err == nil {
+		return refreshed, true
 	}
-	if len(pools) == 0 {
+	s.log.Warn("on-demand token refresh failed", "mint", mint, "err", err)
+	if again, err := s.store.LatestIntel(ctx, mint); err == nil {
+		return again, true // the failed refresh still re-evaluated freshness
+	}
+	return stored, found
+}
+
+// legacyMarket fills the Phase 1/M2 `market` + `marketStatus` fields from intelligence.
+func legacyMarket(in domain.Intelligence) (*domain.Market, domain.MarketStatus) {
+	switch {
+	case in.Freshness.Status != domain.Fresh:
+		return nil, domain.MarketUnavailable
+	case in.Liquidity.PoolCount == 0:
 		return nil, domain.MarketNoPools
 	}
-	m := &domain.Market{PoolCount: len(pools), ObservedAt: s.now().UTC()}
-	top := pools[0]
-	for _, p := range pools {
-		m.LiquidityUSD += p.ReserveUSD
-		m.Volume24hUSD += p.VolumeUSD24h
-		m.Buys1h += p.Buys1h
-		m.Sells1h += p.Sells1h
-		if p.ReserveUSD > top.ReserveUSD {
-			top = p
-		}
+	m := &domain.Market{
+		LiquidityUSD: in.Liquidity.USD, PoolCount: in.Liquidity.PoolCount,
+		TopPoolAddress: in.Liquidity.TopPoolAddress, TopPoolDEX: in.Liquidity.TopPoolDEX,
 	}
-	m.PriceUSD, m.PriceChange1h = top.PriceUSD, top.PriceChange1h
-	m.TopPoolAddress, m.TopPoolDEX = top.Address, top.DEX
+	if in.Freshness.LastObservedAt != nil {
+		m.ObservedAt = *in.Freshness.LastObservedAt
+	}
+	if in.Liquidity.PriceUSD != nil {
+		m.PriceUSD = *in.Liquidity.PriceUSD
+	}
+	if in.Liquidity.Volume24hUSD != nil {
+		m.Volume24hUSD = *in.Liquidity.Volume24hUSD
+	}
+	if in.Liquidity.Buys1h != nil && in.Liquidity.Sells1h != nil {
+		m.Buys1h, m.Sells1h = *in.Liquidity.Buys1h, *in.Liquidity.Sells1h
+	}
+	if w, ok := in.Window("1h"); ok && w.PriceChangePct != nil {
+		m.PriceChange1h = *w.PriceChangePct
+	}
 	return m, domain.MarketOK
 }

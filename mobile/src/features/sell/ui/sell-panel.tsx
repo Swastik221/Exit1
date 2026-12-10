@@ -28,6 +28,8 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
   const status = useSellStatus(sell?.signature ?? null)
   const liveSell = status.data ?? sell
   const quote = 'quote' in state ? state.quote : undefined
+  const needsAck = !!quote?.assessment?.requiresAcknowledgement
+  const [acknowledged, setAcknowledged] = useState(false)
 
   return (
     <Card className="gap-3 p-4">
@@ -68,16 +70,49 @@ export function SellPanel({ holding, symbol }: { holding: Holding; symbol: strin
           <Row label="Price impact" value={`${(Number(quote.priceImpactPct) * 100).toFixed(2)}%`} />
           <Row label="Slippage limit" value={`${(quote.slippageBps / 100).toFixed(2)}%`} />
           <Row label="Route" value={quote.routeLabels.join(' → ') || 'Jupiter'} />
+          {quote.assessment?.engineCostPct != null && quote.assessment.quotedCostPct != null ? (
+            <Row
+              label="Cost: quote / EXIT model"
+              value={`${quote.assessment.quotedCostPct.toFixed(2)}% / ${quote.assessment.engineCostPct.toFixed(2)}%`}
+            />
+          ) : null}
+          <Text className="text-xs text-neutral-500">
+            Quoted {new Date(quote.quotedAt).toLocaleTimeString()} · valid until{' '}
+            {new Date(quote.expiresAt).toLocaleTimeString()}. {quote.disclaimer}
+          </Text>
+        </View>
+      ) : null}
+
+      {state.step === 'review' && quote?.assessment?.warnings.length ? (
+        <View className="gap-1 rounded-xl bg-warning/10 p-3">
+          {quote.assessment.warnings.map((w) => (
+            <Text className="text-sm text-neutral-800 dark:text-neutral-100" key={w.code}>
+              ⚠︎ {w.message}
+            </Text>
+          ))}
         </View>
       ) : null}
 
       {state.step === 'review' ? (
         <>
+          {needsAck ? (
+            <Button onPress={() => setAcknowledged((a) => !a)} variant={acknowledged ? 'primary' : 'outline'}>
+              {acknowledged ? '✓ I understand these warnings' : 'I understand these warnings'}
+            </Button>
+          ) : null}
           <Text className="text-sm text-neutral-600 dark:text-neutral-300">
             Tapping approve opens your wallet. Review and approve the transaction there — EXIT cannot sign for you.
           </Text>
-          <Button onPress={() => void approve()}>Approve in wallet</Button>
-          <Button onPress={reset} variant="ghost">
+          <Button isDisabled={needsAck && !acknowledged} onPress={() => void approve(needsAck && acknowledged)}>
+            Approve in wallet
+          </Button>
+          <Button
+            onPress={() => {
+              setAcknowledged(false)
+              reset()
+            }}
+            variant="ghost"
+          >
             Cancel
           </Button>
         </>

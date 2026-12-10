@@ -4,10 +4,17 @@ import { Card } from 'heroui-native/card'
 import { Chip } from 'heroui-native/chip'
 import { Text, View } from 'react-native'
 
-import { useExitWallet } from '@/features/exit-wallet/data-access/exit-wallet-provider'
-import { useCreateWatch, useDeleteWatch, useHoldings, useTokenDetail } from '@/features/exit/data-access/exit-queries'
+import { useApiWallet } from '@/features/auth/data-access/auth-provider'
+import {
+  useBackendHealth,
+  useCreateWatch,
+  useDeleteWatch,
+  useHoldings,
+  useTokenDetail,
+} from '@/features/exit/data-access/exit-queries'
 import { MonitorUiRiskChip } from '@/features/monitor/ui/monitor-ui-risk-chip'
 import { SellPanel } from '@/features/sell/ui/sell-panel'
+import { TokenUiIntelligence } from '@/features/token/ui/token-ui-intelligence'
 import { ShellUiPage } from '@/features/shell/ui/shell-ui-page'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { formatError } from '@/features/wallet/util/format-error'
@@ -41,7 +48,8 @@ function MarketCard({ market }: { market: Market }) {
 }
 
 export function TokenFeatureDetail({ mint, highlightAlertId }: { mint: string; highlightAlertId?: number }) {
-  const { address } = useExitWallet()
+  const health = useBackendHealth()
+  const address = useApiWallet(health.data?.auth)
   const valid = isAddress(mint)
   const detail = useTokenDetail(mint, address)
   const holdings = useHoldings(address)
@@ -98,6 +106,8 @@ export function TokenFeatureDetail({ mint, highlightAlertId }: { mint: string; h
           )
         ) : null}
       </Card>
+
+      {token?.intelligence ? <TokenUiIntelligence intel={token.intelligence} /> : null}
 
       {token?.risk ? (
         <Card className="gap-2 p-4">

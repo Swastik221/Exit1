@@ -20,9 +20,11 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
 	}
+	req.Wallet = wallet
 	if req.PushToken == "" || len(req.PushToken) > 4096 {
 		return badRequest("pushToken is required")
 	}
@@ -37,6 +39,31 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
+type UnregisterDeviceRequest struct {
+	Wallet    string `json:"wallet,omitempty"`
+	PushToken string `json:"pushToken"`
+}
+
+// unregisterDevice removes a push token owned by the wallet (sign-out / disconnect).
+func (s *Server) unregisterDevice(w http.ResponseWriter, r *http.Request) error {
+	var req UnregisterDeviceRequest
+	if err := decodeJSON(r, &req); err != nil {
+		return err
+	}
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
+	}
+	if req.PushToken == "" {
+		return badRequest("pushToken is required")
+	}
+	if err := s.store.DeleteDevice(r.Context(), wallet, req.PushToken); err != nil {
+		return err
+	}
+	w.WriteHeader(http.StatusNoContent)
+	return nil
+}
+
 type CreateWatchRequest struct {
 	Wallet string `json:"wallet"`
 	Mint   string `json:"mint"`
@@ -48,9 +75,11 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
 	}
+	req.Wallet = wallet
 	if err := domain.ValidateAddress(req.Mint); err != nil {
 		return badRequest("mint: " + err.Error())
 	}
@@ -73,9 +102,9 @@ func (s *Server) deleteWatch(w http.ResponseWriter, r *http.Request) error {
 	if err != nil || id <= 0 {
 		return badRequest("watchId must be a positive integer")
 	}
-	wallet := r.URL.Query().Get("wallet")
-	if err := domain.ValidateAddress(wallet); err != nil {
-		return badRequest("wallet query parameter: " + err.Error())
+	wallet, err := s.identity(r, r.URL.Query().Get("wallet"))
+	if err != nil {
+		return err
 	}
 	if err := s.store.RemoveWatch(r.Context(), id, wallet); err != nil {
 		if errors.Is(err, store.ErrNotFound) {
@@ -88,7 +117,7 @@ func (s *Server) deleteWatch(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) listWatches(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}
@@ -101,7 +130,7 @@ func (s *Server) listWatches(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) listAlerts(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}
@@ -130,7 +159,7 @@ func (s *Server) legacyListWatchlist(w http.ResponseWriter, r *http.Request) err
 }
 
 func (s *Server) legacyAddWatchlist(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}
@@ -150,7 +179,7 @@ func (s *Server) legacyAddWatchlist(w http.ResponseWriter, r *http.Request) erro
 }
 
 func (s *Server) legacyRemoveWatchlist(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}

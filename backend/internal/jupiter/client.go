@@ -9,25 +9,67 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 )
 
 type Client struct {
-	baseURL string
-	apiKey  string
-	http    *http.Client
+	baseURL  string
+	priceURL string
+	apiKey   string
+	http     *http.Client
+	now      func() time.Time
 }
 
 func New(baseURL, apiKey string, httpClient *http.Client) *Client {
 	if httpClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
 	}
-	return &Client{baseURL: baseURL, apiKey: apiKey, http: httpClient}
+	return &Client{baseURL: baseURL, apiKey: apiKey, http: httpClient, now: time.Now,
+		priceURL: "https://api.jup.ag/price/v3"}
+}
+
+// WithPriceURL overrides the Price API base (tests, self-hosted).
+func (c *Client) WithPriceURL(u string) *Client { c.priceURL = strings.TrimRight(u, "/"); return c }
+
+// Price is a USD price and decimals from Jupiter's Price API.
+type Price struct {
+	USD      float64
+	Decimals int
+	BlockID  uint64
+}
+
+// Prices returns USD prices and decimals for mints (missing mints are omitted).
+func (c *Client) Prices(ctx context.Context, mints ...string) (map[string]Price, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, c.priceURL+"?ids="+url.QueryEscape(strings.Join(mints, ",")), nil)
+	if err != nil {
+		return nil, err
+	}
+	body, err := c.do(req)
+	if err != nil {
+		return nil, err
+	}
+	var raw map[string]*struct {
+		USDPrice float64 `json:"usdPrice"`
+		Decimals int     `json:"decimals"`
+		BlockID  uint64  `json:"blockId"`
+	}
+	if err := json.Unmarshal(body, &raw); err != nil {
+		return nil, fmt.Errorf("jupiter: decode prices: %w", err)
+	}
+	out := map[string]Price{}
+	for m, p := range raw {
+		if p != nil && p.USDPrice > 0 {
+			out[m] = Price{USD: p.USDPrice, Decimals: p.Decimals, BlockID: p.BlockID}
+		}
+	}
+	return out, nil
 }
 
 type QuoteRequest struct {
@@ -46,14 +88,24 @@ type Quote struct {
 	OutAmount            string `json:"outAmount"`
 	OtherAmountThreshold string `json:"otherAmountThreshold"`
 	SlippageBps          int    `json:"slippageBps"`
-	PriceImpactPct       string `json:"priceImpactPct"`
+	PriceImpactPct       string `json:"priceImpactPct"` // fraction, e.g. "0.0123" = 1.23%
+	ContextSlot          uint64 `json:"contextSlot"`
+	SwapUSDValue         string `json:"swapUsdValue"`
 	RoutePlan            []struct {
+		Percent  float64 `json:"percent"`
 		SwapInfo struct {
-			Label string `json:"label"`
+			AMMKey    string  `json:"ammKey"`
+			Label     string  `json:"label"`
+			InputMint string  `json:"inputMint"`
+			InAmount  string  `json:"inAmount"`
+			OutAmount string  `json:"outAmount"`
+			FeeAmount *string `json:"feeAmount"`
+			FeeMint   *string `json:"feeMint"`
 		} `json:"swapInfo"`
 	} `json:"routePlan"`
 
-	Raw json.RawMessage `json:"-"`
+	Raw      json.RawMessage `json:"-"`
+	QuotedAt time.Time       `json:"-"` // when EXIT received the quote
 }
 
 func (q Quote) RouteLabels() []string {
@@ -71,11 +123,25 @@ type SwapTransaction struct {
 
 // APIError is returned when Jupiter responds with a non-2xx status.
 type APIError struct {
-	Status int
-	Body   string
+	Status    int
+	Body      string
+	ErrorCode string // Jupiter's errorCode, e.g. COULD_NOT_FIND_ANY_ROUTE
 }
 
 func (e *APIError) Error() string { return fmt.Sprintf("jupiter: HTTP %d: %s", e.Status, e.Body) }
+
+// ErrNoRoute: Jupiter found no executable route (untradable token, no
+// liquidity for this size, or the route cannot consume the full amount).
+var ErrNoRoute = errors.New("jupiter: no route for this token and amount")
+
+func (e *APIError) Unwrap() error {
+	switch e.ErrorCode {
+	case "COULD_NOT_FIND_ANY_ROUTE", "NO_ROUTES_FOUND", "TOKEN_NOT_TRADABLE",
+		"ROUTE_PLAN_DOES_NOT_CONSUME_ALL_THE_AMOUNT", "MARKET_NOT_FOUND", "NOT_ENOUGH_LIQUIDITY":
+		return ErrNoRoute
+	}
+	return nil
+}
 
 func (c *Client) Quote(ctx context.Context, r QuoteRequest) (Quote, error) {
 	q := url.Values{}
@@ -101,6 +167,7 @@ func (c *Client) Quote(ctx context.Context, r QuoteRequest) (Quote, error) {
 		return Quote{}, fmt.Errorf("jupiter: quote does not match request")
 	}
 	out.Raw = body
+	out.QuotedAt = c.now()
 	return out, nil
 }
 
@@ -150,7 +217,11 @@ func (c *Client) do(req *http.Request) ([]byte, error) {
 		return nil, fmt.Errorf("jupiter: read body: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
-		return nil, &APIError{Status: resp.StatusCode, Body: truncate(string(body), 300)}
+		var e struct {
+			ErrorCode string `json:"errorCode"`
+		}
+		_ = json.Unmarshal(body, &e)
+		return nil, &APIError{Status: resp.StatusCode, Body: truncate(string(body), 300), ErrorCode: e.ErrorCode}
 	}
 	return body, nil
 }

@@ -41,6 +41,8 @@ export interface ExitWallet {
    * after verifyUnsignedExitTransaction and an explicit user confirmation.
    */
   signTransaction(transaction: Uint8Array): Promise<Uint8Array>
+  /** Sign an off-chain message (Sign-In With Solana). Validate the message first. */
+  signMessage(message: Uint8Array): Promise<Uint8Array>
 }
 
 const storage = createMMKV({ id: 'exit-wallet' })
@@ -181,6 +183,16 @@ export function ExitWalletProvider({ children }: PropsWithChildren) {
     [ports, session],
   )
 
+  const signMessage = useCallback(
+    async (message: Uint8Array) => {
+      if (!session) {
+        throw new WalletError('not_connected', 'sign', walletErrorMessage('not_connected', 'sign'))
+      }
+      return ports[session.source].signMessage(session.address, message)
+    },
+    [ports, session],
+  )
+
   const value = useMemo<ExitWallet>(
     () => ({
       status: effectiveStatus,
@@ -191,8 +203,9 @@ export function ExitWalletProvider({ children }: PropsWithChildren) {
       connect,
       disconnect,
       signTransaction,
+      signMessage,
     }),
-    [effectiveStatus, session, seekerAvailability, error, connect, disconnect, signTransaction],
+    [effectiveStatus, session, seekerAvailability, error, connect, disconnect, signTransaction, signMessage],
   )
 
   return <ExitWalletContext.Provider value={value}>{children}</ExitWalletContext.Provider>

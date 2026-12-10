@@ -8,9 +8,10 @@ import (
 )
 
 type cachedQuote struct {
-	wallet    string
-	quote     jupiter.Quote
-	expiresAt time.Time
+	wallet      string
+	quote       jupiter.Quote
+	expiresAt   time.Time
+	requiresAck bool // assessment raised warnings the user must acknowledge
 }
 
 // builtTx is an unsigned transaction EXIT built for a quote. /sell/submit only
@@ -53,15 +54,23 @@ func (c *quoteCache) gc(now time.Time) {
 	}
 }
 
-func (c *quoteCache) put(wallet string, q jupiter.Quote) (id string, expiresAt time.Time) {
+func (c *quoteCache) put(wallet string, q jupiter.Quote, requiresAck bool) (id string, expiresAt time.Time) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := c.now()
 	c.gc(now)
 	id = newID(16)
 	expiresAt = now.Add(c.ttl)
-	c.quotes[id] = cachedQuote{wallet: wallet, quote: q, expiresAt: expiresAt}
+	c.quotes[id] = cachedQuote{wallet: wallet, quote: q, expiresAt: expiresAt, requiresAck: requiresAck}
 	return id, expiresAt
+}
+
+// needsAck reports whether a live quote requires acknowledgement (without consuming it).
+func (c *quoteCache) needsAck(id, wallet string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	q, ok := c.quotes[id]
+	return ok && q.wallet == wallet && q.requiresAck
 }
 
 // take returns and removes the quote; a quote can build at most one transaction.
