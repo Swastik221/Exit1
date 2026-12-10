@@ -42,10 +42,13 @@ docs/      API contract and architecture notes
 | `internal/store` | SQLite with embedded, versioned migrations |
 | `internal/httpapi` | Routes, uniform error envelope, request-ID/recover/log middleware, quote cache |
 | `internal/jupiter` | Quote + **unsigned** swap transaction builder |
-| `internal/coingecko` | On-chain pool data (Analyst API, server-side key) |
+| `internal/coingecko` | On-chain pool API client: Pro (key) or free GeckoTerminal; shared rate limiter, retries with backoff |
+| `internal/market` | Token-side resolution, liquidity invariant, contradiction checks, cache + request coalescing |
+| `internal/intel` | **Liquidity intelligence** (pure): aggregation, price-adjusted withdrawals, exit cost, safe exit size, stability, ice thickness, classification ([docs/intelligence.md](docs/intelligence.md)) |
+| `internal/monitor` | Background polling of watched tokens → snapshots → intelligence → alerts; restart-safe |
 | `internal/solana` | RPC (holdings, broadcast, status), base58, signed-vs-built transaction check |
 | `internal/push` | `Notifier`: FCM HTTP v1, or a **simulated** logger when Firebase is not configured |
-| `internal/alerting` | Store an alert, push it to watchers' devices, prune dead tokens |
+| `internal/alerting` | Alert engine (crossings, cooldowns, repeated deterioration, sustained drain) + store/push alerts |
 
 API reference: [docs/api.md](docs/api.md).
 
@@ -83,12 +86,12 @@ Demo: with the backend running (`EXIT_DEMO_ENABLED=true`, the default in develop
 For push notifications, add your Firebase `google-services.json` (gitignored) and set
 `android.googleServicesFile` in `app.json`.
 
-## Known limitations (M2)
+## Known limitations
 
 - **No APK has been built yet.** The native Gradle build downloaded all toolchains, then failed with `No space left on device`. Wallet connect/sign has **not** been exercised on a device.
 - **Push is simulated** until Firebase files exist. The backend `/healthz` reports `push: "simulated"`, and the app's local test notification is labelled as simulated.
 - No wallet authentication on the API yet (SIWS planned). No rate limiting.
-- CoinGecko is integrated but unverified against the live API (no key). The demo token's market data is synthetic.
+- Market data runs live on CoinGecko's free GeckoTerminal API (development; ≈10 tokens at a 60s interval). Production needs `COINGECKO_API_KEY`. Exit-cost math assumes constant-product pools; concentrated-liquidity pools are approximated (see docs/intelligence.md).
 - Holdings are not paginated.
 
 ## Security rules

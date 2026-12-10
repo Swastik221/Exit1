@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 )
 
 func TestLoadDefaults(t *testing.T) {
@@ -68,5 +69,28 @@ func TestInvalidSlippage(t *testing.T) {
 	t.Setenv("EXIT_DEFAULT_SLIPPAGE_BPS", "0")
 	if _, err := Load(""); err == nil {
 		t.Fatal("expected error for slippage 0")
+	}
+}
+
+func TestEngineDefaultsAndValidation(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.PollInterval != 60*time.Second || c.RiskCritical != [3]float64{35, 50, 65} || c.MarketMode() != "geckoterminal_public" || !c.MonitorEnabled {
+		t.Fatalf("engine defaults: %+v", c)
+	}
+	t.Setenv("EXIT_RISK_SIGNIFICANT", "5,30,40") // below elevated
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected non-increasing thresholds to be rejected")
+	}
+	t.Setenv("EXIT_RISK_SIGNIFICANT", "20,30")
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected wrong arity to be rejected")
+	}
+	t.Setenv("EXIT_RISK_SIGNIFICANT", "")
+	t.Setenv("EXIT_POLL_INTERVAL", "1s")
+	if _, err := Load(""); err == nil {
+		t.Fatal("expected too-short poll interval to be rejected")
 	}
 }

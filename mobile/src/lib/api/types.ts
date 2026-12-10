@@ -25,7 +25,10 @@ export interface HealthResponse {
   database: 'ok' | 'unavailable'
   /** "fcm" = real delivery; "simulated" = backend only logs pushes. */
   push: 'fcm' | 'simulated' | string
-  market: 'configured' | 'not_configured'
+  /** Market data source: CoinGecko Pro, the free GeckoTerminal API, or none. */
+  market: 'coingecko_pro' | 'geckoterminal_public' | 'not_configured' | string
+  /** Liquidity engine running. */
+  engine: boolean
   demo: boolean
 }
 
@@ -93,6 +96,13 @@ export interface Alert {
   level: RiskLevel
   reason: string
   createdAt: string
+  /** "engine" (real data) or "demo" (simulated, reason starts with "[Demo] Simulated:"). */
+  source: 'engine' | 'demo' | string
+  kind?: 'threshold_crossing' | 'sudden_withdrawal' | 'repeated_deterioration' | 'sustained_drain' | string
+  /** The measurements the alert was based on (withdrawal per window, liquidity, observedAt, …). */
+  measurements?: Record<string, unknown>
+  /** Market observation time the alert refers to. */
+  observedAt?: string
 }
 
 export type MarketStatus = 'ok' | 'not_configured' | 'unavailable' | 'no_pools'
@@ -121,6 +131,93 @@ export interface TokenDetail {
   alerts: Alert[]
   watch: Watch | null
   demo: boolean
+  /** M3 liquidity intelligence; null when the engine is not running. */
+  intelligence: Intelligence | null
+}
+
+// ---- liquidity intelligence (M3, docs/intelligence.md) ----
+// Percentages are percent units (12.5 = 12.5%). null = not computable from available data.
+
+export type RiskStatus = 'normal' | 'elevated' | 'significant' | 'critical' | 'insufficient_data'
+
+export interface WindowChange {
+  window: '5m' | '15m' | '1h'
+  /** Price-adjusted liquidity removed (negative = added). */
+  withdrawalPct: number | null
+  /** Raw USD reserve change, includes the price effect. */
+  nominalChangePct: number | null
+  priceChangePct: number | null
+  /** Share of earlier liquidity matched now (0..1). */
+  coverage: number | null
+  comparedAt: string | null
+  insufficientReason?: string
+}
+
+export interface ExitEstimate {
+  sizeUsd: number
+  slippagePct: number
+  costPct: number
+  costUsd: number
+}
+
+export interface Intelligence {
+  mint: string
+  computedAt: string
+  freshness: {
+    status: 'fresh' | 'stale' | 'missing'
+    lastObservedAt: string | null
+    ageSeconds: number | null
+    staleAfterSeconds: number
+  }
+  liquidity: {
+    usd: number
+    tokenSideUsd: number
+    priceUsd: number | null
+    poolCount: number
+    missingInLatest: string[]
+    excludedPools: { poolAddress: string; reason: string }[]
+    topPoolAddress: string
+    topPoolDex: string
+    buys1h: number | null
+    sells1h: number | null
+    volume24hUsd: number | null
+  }
+  trend: WindowChange[]
+  abnormalWithdrawal: {
+    zScore: number | null
+    abnormal: boolean
+    samplesUsed: number
+    baselineMeanPct: number | null
+    baselineStdevPct: number | null
+  }
+  priceVsLiquidity:
+    | 'stable'
+    | 'liquidity_removed'
+    | 'liquidity_removed_with_price_drop'
+    | 'price_decline_without_liquidity_removal'
+    | 'liquidity_added'
+    | 'unknown'
+  exit: {
+    feeBps: number
+    feeAssumed: boolean
+    estimates: ExitEstimate[]
+    safeExitUsd: number | null
+    safeExitTokens: number | null
+    maxCostPct: number
+    model: string
+  }
+  stabilityScore: number | null
+  iceThickness: number | null
+  iceLabel: 'thick' | 'firm' | 'thin' | 'cracking' | 'unknown'
+  classification: {
+    status: RiskStatus
+    level?: RiskLevel
+    explanation: string[]
+    signals: string[]
+  }
+  source: string
+  demo: boolean
+  disclaimer: string
 }
 
 // ---- sell ----

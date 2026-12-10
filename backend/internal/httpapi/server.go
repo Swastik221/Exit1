@@ -9,9 +9,9 @@ import (
 	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/alerting"
-	"github.com/Swastik221/Exit/backend/internal/coingecko"
 	"github.com/Swastik221/Exit/backend/internal/domain"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
+	"github.com/Swastik221/Exit/backend/internal/market"
 	"github.com/Swastik221/Exit/backend/internal/push"
 	"github.com/Swastik221/Exit/backend/internal/solana"
 )
@@ -36,6 +36,8 @@ type Store interface {
 	AlertsForMint(ctx context.Context, mint string, limit int) ([]domain.Alert, error)
 
 	UpsertToken(ctx context.Context, t domain.TokenMeta) error
+	LatestIntel(ctx context.Context, mint string) (domain.Intelligence, error)
+	ResetMintAnalytics(ctx context.Context, mint string) error
 	TokensByMint(ctx context.Context, mints []string) (map[string]domain.TokenMeta, error)
 
 	CreateSell(ctx context.Context, sell domain.Sell) (domain.Sell, error)
@@ -55,17 +57,19 @@ type Chain interface {
 	SignatureStatus(ctx context.Context, signature string) (solana.SignatureStatus, error)
 }
 
-// MarketData is CoinGecko (or a fake in tests).
-type MarketData interface {
-	Configured() bool
-	TokenPools(ctx context.Context, mint string) ([]coingecko.Pool, error)
+// IntelService is the liquidity engine (internal/monitor.Monitor).
+type IntelService interface {
+	Refresh(ctx context.Context, mint string) (domain.Intelligence, error)
+	Ingest(ctx context.Context, f market.Fetch, at time.Time, evaluate bool) (domain.Intelligence, int, error)
 }
 
 type Options struct {
 	Store              Store
 	Swap               SwapBuilder
 	Chain              Chain
-	Market             MarketData
+	Intel              IntelService
+	IntelStaleAfter    time.Duration // token detail refreshes on demand past this age (default 2m)
+	MarketMode         string        // "coingecko_pro" | "geckoterminal_public" (health only)
 	Notifier           push.Notifier
 	Logger             *slog.Logger
 	DefaultExitMint    string
@@ -77,16 +81,18 @@ type Options struct {
 }
 
 type Server struct {
-	store    Store
-	swap     SwapBuilder
-	chain    Chain
-	market   MarketData
-	alerts   *alerting.Service
-	log      *slog.Logger
-	exitMint string
-	slippage int
-	quotes   *quoteCache
-	now      func() time.Time
+	store           Store
+	swap            SwapBuilder
+	chain           Chain
+	intel           IntelService
+	intelStaleAfter time.Duration
+	marketMode      string
+	alerts          *alerting.Service
+	log             *slog.Logger
+	exitMint        string
+	slippage        int
+	quotes          *quoteCache
+	now             func() time.Time
 
 	demoEnabled bool
 	demoSteps   []DemoStep
@@ -108,22 +114,27 @@ func New(o Options) *Server {
 	if o.Notifier == nil {
 		o.Notifier = push.LogNotifier{Log: o.Logger}
 	}
+	if o.IntelStaleAfter <= 0 {
+		o.IntelStaleAfter = 2 * time.Minute
+	}
 	if o.DemoSteps == nil {
 		o.DemoSteps = DefaultDemoSteps
 	}
 	s := &Server{
-		store:       o.Store,
-		swap:        o.Swap,
-		chain:       o.Chain,
-		market:      o.Market,
-		alerts:      &alerting.Service{Store: o.Store, Notifier: o.Notifier, Log: o.Logger},
-		log:         o.Logger,
-		exitMint:    o.DefaultExitMint,
-		slippage:    o.DefaultSlippageBps,
-		quotes:      newQuoteCache(o.QuoteTTL, o.Now),
-		now:         o.Now,
-		demoEnabled: o.DemoEnabled,
-		demoSteps:   o.DemoSteps,
+		store:           o.Store,
+		swap:            o.Swap,
+		chain:           o.Chain,
+		intel:           o.Intel,
+		intelStaleAfter: o.IntelStaleAfter,
+		marketMode:      o.MarketMode,
+		alerts:          &alerting.Service{Store: o.Store, Notifier: o.Notifier, Log: o.Logger},
+		log:             o.Logger,
+		exitMint:        o.DefaultExitMint,
+		slippage:        o.DefaultSlippageBps,
+		quotes:          newQuoteCache(o.QuoteTTL, o.Now),
+		now:             o.Now,
+		demoEnabled:     o.DemoEnabled,
+		demoSteps:       o.DemoSteps,
 	}
 
 	mux := http.NewServeMux()
@@ -170,7 +181,8 @@ type HealthResponse struct {
 	Time     time.Time `json:"time"`
 	Database string    `json:"database"`
 	Push     string    `json:"push"`   // "fcm" | "simulated"
-	Market   string    `json:"market"` // "configured" | "not_configured"
+	Market   string    `json:"market"` // "coingecko_pro" | "geckoterminal_public" | "not_configured"
+	Engine   bool      `json:"engine"` // liquidity engine running
 	Demo     bool      `json:"demo"`
 }
 
@@ -179,10 +191,10 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
 	defer cancel()
 	resp := HealthResponse{
 		Status: "ok", Version: Version, Time: s.now().UTC(), Database: "ok",
-		Push: s.alerts.Notifier.Mode(), Market: "not_configured", Demo: s.demoEnabled,
+		Push: s.alerts.Notifier.Mode(), Market: "not_configured", Demo: s.demoEnabled, Engine: s.intel != nil,
 	}
-	if s.market != nil && s.market.Configured() {
-		resp.Market = "configured"
+	if s.marketMode != "" {
+		resp.Market = s.marketMode
 	}
 	status := http.StatusOK
 	if err := s.store.Ping(ctx); err != nil {

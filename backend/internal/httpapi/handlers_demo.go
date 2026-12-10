@@ -2,10 +2,12 @@ package httpapi
 
 import (
 	"context"
+	"math"
 	"net/http"
 	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/domain"
+	"github.com/Swastik221/Exit/backend/internal/market"
 )
 
 // DemoMint is a synthetic, deterministic address (base58 of
@@ -13,18 +15,29 @@ import (
 // never makes claims about a real asset.
 const DemoMint = "7ygzu2CAH73wKQPNhibwxcqps4uhkNjX559Tqn8MfU9x"
 
+const (
+	demoPool     = "DemoPoo1111111111111111111111111111111111111"
+	demoSOL      = "So11111111111111111111111111111111111111112"
+	demoSOLPrice = 60.0
+	demoTokens   = 30_000_000.0 // token units in the pool before the scenario
+	demoSOLUnits = 1_500.0      // SOL in the pool before the scenario (≈$180k liquidity)
+)
+
+// DemoStep is one scripted change to the synthetic pool. LPRemaining is the
+// fraction of the original liquidity left; SellFraction then swaps that share
+// of the pool's tokens in (price drops, liquidity units unchanged).
 type DemoStep struct {
-	After  time.Duration
-	Level  domain.RiskLevel
-	Reason string
+	After        time.Duration
+	LPRemaining  float64
+	SellFraction float64
+	Buys, Sells  int
 }
 
-// DefaultDemoSteps simulate a liquidity pull. Every reason is labelled
-// [Demo] so it can never be mistaken for a real signal.
+// DefaultDemoSteps simulate a rug: elevated → significant → critical.
 var DefaultDemoSteps = []DemoStep{
-	{3 * time.Second, domain.RiskElevated, "[Demo] Simulated: sell pressure rising, 38 sells vs 4 buys in the last hour."},
-	{12 * time.Second, domain.RiskHigh, "[Demo] Simulated: pool liquidity fell 62% in 10 minutes."},
-	{22 * time.Second, domain.RiskCritical, "[Demo] Simulated: LP tokens removed — liquidity down 98%."},
+	{After: 3 * time.Second, LPRemaining: 0.87, SellFraction: 0.03, Buys: 6, Sells: 38},
+	{After: 12 * time.Second, LPRemaining: 0.72, SellFraction: 0.08, Buys: 3, Sells: 95},
+	{After: 22 * time.Second, LPRemaining: 0.25, SellFraction: 0.20, Buys: 1, Sells: 160},
 }
 
 type DemoStartRequest struct {
@@ -39,15 +52,20 @@ type DemoStartResponse struct {
 }
 
 type DemoStepResponse struct {
-	AfterSeconds float64          `json:"afterSeconds"`
-	Level        domain.RiskLevel `json:"level"`
+	AfterSeconds float64 `json:"afterSeconds"`
+	LPRemaining  float64 `json:"lpRemaining"`
 }
 
-// demoStart watches the synthetic demo token for the wallet and raises a
-// scripted sequence of alerts, each pushed to the wallet's registered devices.
+// demoStart watches the synthetic DEMO token for the wallet and replays a
+// scripted liquidity pull through the REAL pipeline (snapshots → intelligence
+// → classification → alert engine → push). Every alert it produces is stored
+// with source "demo" and prefixed "[Demo] Simulated:".
 func (s *Server) demoStart(w http.ResponseWriter, r *http.Request) error {
 	if !s.demoEnabled {
 		return &APIError{Status: http.StatusForbidden, Code: CodeNotConfigured, Message: "demo mode is disabled (EXIT_DEMO_ENABLED)"}
+	}
+	if s.intel == nil {
+		return notConfigured("the liquidity engine is not running")
 	}
 	var req DemoStartRequest
 	if err := decodeJSON(r, &req); err != nil {
@@ -56,18 +74,32 @@ func (s *Server) demoStart(w http.ResponseWriter, r *http.Request) error {
 	if err := domain.ValidateAddress(req.Wallet); err != nil {
 		return badRequest("wallet: " + err.Error())
 	}
+	ctx := r.Context()
 	decimals := 6
-	if err := s.store.UpsertToken(r.Context(), domain.TokenMeta{Mint: DemoMint, Symbol: "DEMO", Name: "EXIT Demo Token", Decimals: &decimals}); err != nil {
+	if err := s.store.UpsertToken(ctx, domain.TokenMeta{Mint: DemoMint, Symbol: "DEMO", Name: "EXIT Demo Token", Decimals: &decimals}); err != nil {
 		return err
 	}
-	watch, _, err := s.store.AddWatch(r.Context(), req.Wallet, DemoMint)
+	watch, _, err := s.store.AddWatch(ctx, req.Wallet, DemoMint)
 	if err != nil {
+		return err
+	}
+	// Each run starts from a clean, steady history so the scenario is repeatable.
+	if err := s.store.ResetMintAnalytics(ctx, DemoMint); err != nil {
+		return err
+	}
+	start := s.now()
+	for _, back := range []time.Duration{time.Hour, 15 * time.Minute, 5 * time.Minute, 10 * time.Second} {
+		if _, _, err := s.intel.Ingest(ctx, demoFetch(start.Add(-back), 1, 0, 20, 18), start.Add(-back), false); err != nil {
+			return err
+		}
+	}
+	if _, _, err := s.intel.Ingest(ctx, demoFetch(start, 1, 0, 20, 18), start, true); err != nil {
 		return err
 	}
 
 	resp := DemoStartResponse{Mint: DemoMint, Watch: watch, PushMode: s.alerts.Notifier.Mode()}
 	for _, st := range s.demoSteps {
-		resp.Steps = append(resp.Steps, DemoStepResponse{AfterSeconds: st.After.Seconds(), Level: st.Level})
+		resp.Steps = append(resp.Steps, DemoStepResponse{AfterSeconds: st.After.Seconds(), LPRemaining: st.LPRemaining})
 	}
 
 	s.demoWG.Add(1)
@@ -75,17 +107,22 @@ func (s *Server) demoStart(w http.ResponseWriter, r *http.Request) error {
 		defer s.demoWG.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
 		defer cancel()
-		start := time.Now()
-		for _, st := range s.demoSteps {
-			if wait := st.After - time.Since(start); wait > 0 {
+		wall := time.Now()
+		for i, st := range s.demoSteps {
+			if wait := st.After - time.Since(wall); wait > 0 {
 				select {
 				case <-time.After(wait):
 				case <-ctx.Done():
 					return
 				}
 			}
-			if _, err := s.alerts.Raise(ctx, DemoMint, st.Level, st.Reason); err != nil {
-				s.log.Warn("demo alert", "err", err)
+			// Distinct observation times even when steps have no delay (tests).
+			at := start.Add(st.After)
+			if min := start.Add(time.Duration(i+1) * 6 * time.Second); at.Before(min) {
+				at = min
+			}
+			if _, _, err := s.intel.Ingest(ctx, demoFetch(at, st.LPRemaining, st.SellFraction, st.Buys, st.Sells), at, true); err != nil {
+				s.log.Warn("demo step", "step", i, "err", err)
 			}
 		}
 	}()
@@ -94,22 +131,21 @@ func (s *Server) demoStart(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-// demoMarket fakes market data that degrades with the latest demo alert.
-func demoMarket(latest *domain.Alert, now time.Time) *domain.Market {
-	m := &domain.Market{
-		PriceUSD: 0.0042, LiquidityUSD: 182_000, Volume24hUSD: 96_000, PriceChange1h: 1.8,
-		Buys1h: 41, Sells1h: 37, PoolCount: 1, TopPoolAddress: DemoMint, TopPoolDEX: "demo", ObservedAt: now.UTC(),
+// demoFetch builds one synthetic constant-product observation.
+func demoFetch(at time.Time, lpRemaining, sellFraction float64, buys, sells int) market.Fetch {
+	x, y := demoTokens*lpRemaining, demoSOLUnits*lpRemaining
+	if sellFraction > 0 {
+		k := x * y
+		x *= 1 + sellFraction
+		y = k / x
 	}
-	if latest == nil {
-		return m
+	price := y / x * demoSOLPrice
+	reserve := 2 * y * demoSOLPrice
+	o := market.Observation{
+		Mint: DemoMint, PoolAddress: demoPool, DEX: "demo", BaseMint: DemoMint, QuoteMint: demoSOL, TokenIsBase: true,
+		TokenPriceUSD: price, CounterPriceUSD: demoSOLPrice, ReserveUSD: reserve, TokenReserve: x, CounterReserve: y,
+		LiquidityUnits: reserve / (2 * math.Sqrt(price*demoSOLPrice)), FeeBps: 25, VolumeUSD24h: 96_000,
+		TxnsKnown: true, Buys1h: buys, Sells1h: sells, ObservedAt: at.UTC(), Source: "demo",
 	}
-	switch latest.Level {
-	case domain.RiskElevated:
-		m.LiquidityUSD, m.PriceChange1h, m.Buys1h, m.Sells1h = 151_000, -6.5, 4, 38
-	case domain.RiskHigh:
-		m.LiquidityUSD, m.PriceUSD, m.PriceChange1h, m.Buys1h, m.Sells1h = 69_000, 0.0031, -26.0, 2, 112
-	case domain.RiskCritical:
-		m.LiquidityUSD, m.PriceUSD, m.PriceChange1h, m.Buys1h, m.Sells1h = 3_600, 0.0002, -95.2, 0, 140
-	}
-	return m
+	return market.Fetch{Mint: DemoMint, Observations: []market.Observation{o}, FetchedAt: at, Source: "demo", PoolsSeen: 1}
 }

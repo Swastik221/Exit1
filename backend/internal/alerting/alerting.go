@@ -13,7 +13,7 @@ import (
 )
 
 type Store interface {
-	InsertAlert(ctx context.Context, mint string, level domain.RiskLevel, reason string) (domain.Alert, error)
+	InsertAlertRecord(ctx context.Context, in domain.AlertInput) (domain.Alert, error)
 	DevicesForMint(ctx context.Context, mint string) ([]domain.Device, error)
 	DeleteDeviceByToken(ctx context.Context, pushToken string) error
 	Token(ctx context.Context, mint string) (domain.TokenMeta, error)
@@ -32,10 +32,17 @@ type Result struct {
 	Pruned    int
 }
 
-// Raise stores the alert, then notifies watchers. Delivery failures are
-// logged and counted, not returned: the alert itself is already persisted.
+// Raise stores a plain engine alert and notifies watchers.
 func (s *Service) Raise(ctx context.Context, mint string, level domain.RiskLevel, reason string) (Result, error) {
-	alert, err := s.Store.InsertAlert(ctx, mint, level, reason)
+	return s.RaiseWith(ctx, domain.AlertInput{Mint: mint, Level: level, Reason: reason, Source: "engine"})
+}
+
+// RaiseWith stores the alert (with measurements), then notifies watchers.
+// Delivery failures are logged and counted, not returned: the alert itself
+// is already persisted.
+func (s *Service) RaiseWith(ctx context.Context, in domain.AlertInput) (Result, error) {
+	mint, level, reason := in.Mint, in.Level, in.Reason
+	alert, err := s.Store.InsertAlertRecord(ctx, in)
 	if err != nil {
 		return Result{}, err
 	}
@@ -51,7 +58,7 @@ func (s *Service) Raise(ctx context.Context, mint string, level domain.RiskLevel
 		name = mint[:4] + "…" + mint[len(mint)-4:]
 	}
 	msg := push.Message{
-		Title:   fmt.Sprintf("%s risk: %s", titleCase(string(level)), name),
+		Title:   title(in.Source, level, name),
 		Body:    reason,
 		Type:    "risk_alert",
 		Mint:    mint,
@@ -75,6 +82,14 @@ func (s *Service) Raise(ctx context.Context, mint string, level domain.RiskLevel
 	s.Log.Info("alert raised", "alert_id", alert.ID, "mint", mint, "level", level,
 		"push_mode", s.Notifier.Mode(), "delivered", res.Delivered, "failed", res.Failed, "pruned", res.Pruned)
 	return res, nil
+}
+
+func title(source string, level domain.RiskLevel, name string) string {
+	t := fmt.Sprintf("%s risk: %s", titleCase(string(level)), name)
+	if source == "demo" {
+		t = "[Demo] " + t
+	}
+	return t
 }
 
 func titleCase(s string) string {

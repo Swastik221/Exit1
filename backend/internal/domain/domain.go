@@ -4,6 +4,7 @@
 package domain
 
 import (
+	"encoding/json"
 	"errors"
 	"strconv"
 	"time"
@@ -109,6 +110,10 @@ type TokenDetail struct {
 	Alerts       []Alert      `json:"alerts"`
 	Watch        *Watch       `json:"watch"` // present when ?wallet= watches it
 	Demo         bool         `json:"demo"`
+	// Intelligence (M3): liquidity, trend, risk classification, ice thickness,
+	// exit cost, safe exit size, freshness and explanation. Nil when the
+	// liquidity engine is not running.
+	Intelligence *Intelligence `json:"intelligence"`
 }
 
 type SellStatus string
@@ -138,11 +143,37 @@ type Sell struct {
 // Alert is a risk signal raised for a token. Alerts are heuristics, not
 // predictions or financial advice; Reason must describe the observed data.
 type Alert struct {
-	ID        int64     `json:"id"`
-	Mint      string    `json:"mint"`
-	Level     RiskLevel `json:"level"`
-	Reason    string    `json:"reason"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID           int64           `json:"id"`
+	Mint         string          `json:"mint"`
+	Level        RiskLevel       `json:"level"`
+	Reason       string          `json:"reason"`
+	CreatedAt    time.Time       `json:"createdAt"`
+	Source       string          `json:"source"`                 // "engine" | "demo"
+	Kind         string          `json:"kind,omitempty"`         // threshold_crossing, sudden_withdrawal, …
+	Measurements json.RawMessage `json:"measurements,omitempty"` // values the alert was based on
+	ObservedAt   *time.Time      `json:"observedAt,omitempty"`   // market observation time
+}
+
+// AlertInput is what the alerting service persists and pushes.
+type AlertInput struct {
+	Mint         string
+	Level        RiskLevel
+	Reason       string
+	Source       string
+	Kind         string
+	Measurements map[string]any
+	ObservedAt   *time.Time
+}
+
+// AlertState is the per-token alert engine state (table alert_state).
+type AlertState struct {
+	Mint                string
+	Level               RiskLevel // level classified at the last evaluation ("" = none)
+	LastAlertLevel      RiskLevel
+	LastAlertAt         time.Time
+	LastAlertWithdrawal float64 // max window withdrawal (%) when we last alerted
+	Consecutive         int     // consecutive evaluations with a 5m withdrawal ≥ the deterioration step
+	UpdatedAt           time.Time
 }
 
 // ExitQuote is EXIT's summary of a Jupiter quote. Amounts are base-unit
@@ -229,4 +260,136 @@ func decodeBase58(s string) ([]byte, error) {
 		out = append([]byte{0}, out...)
 	}
 	return out, nil
+}
+
+// ---- Liquidity intelligence (M3) -------------------------------------------
+// Formulas: docs/intelligence.md. All percentages are in percent units
+// (12.5 means 12.5%). Pointers are nil when the value cannot be computed
+// from the available data — never a fabricated zero.
+
+type RiskStatus string
+
+const (
+	StatusNormal           RiskStatus = "normal"
+	StatusElevated         RiskStatus = "elevated"
+	StatusSignificant      RiskStatus = "significant"
+	StatusCritical         RiskStatus = "critical"
+	StatusInsufficientData RiskStatus = "insufficient_data"
+)
+
+type FreshnessStatus string
+
+const (
+	Fresh   FreshnessStatus = "fresh"
+	Stale   FreshnessStatus = "stale"
+	Missing FreshnessStatus = "missing"
+)
+
+type Freshness struct {
+	Status         FreshnessStatus `json:"status"`
+	LastObservedAt *time.Time      `json:"lastObservedAt"`
+	AgeSeconds     *float64        `json:"ageSeconds"`
+	StaleAfterSecs float64         `json:"staleAfterSeconds"`
+}
+
+type ExcludedPool struct {
+	PoolAddress string `json:"poolAddress"`
+	Reason      string `json:"reason"`
+}
+
+type LiquidityNow struct {
+	USD             float64        `json:"usd"`             // Σ pool reserves (both sides), included fresh pools
+	TokenSideUSD    float64        `json:"tokenSideUsd"`    // Σ reserve/2: depth available to absorb sells
+	PriceUSD        *float64       `json:"priceUsd"`        // deepest included pool
+	PoolCount       int            `json:"poolCount"`       // included in aggregates
+	MissingInLatest []string       `json:"missingInLatest"` // pools seen recently but not in the latest fetch (not counted as zero)
+	ExcludedPools   []ExcludedPool `json:"excludedPools"`
+	TopPoolAddress  string         `json:"topPoolAddress"`
+	TopPoolDEX      string         `json:"topPoolDex"`
+	Buys1h          *int           `json:"buys1h"`
+	Sells1h         *int           `json:"sells1h"`
+	Volume24hUSD    *float64       `json:"volume24hUsd"`
+}
+
+// WindowChange compares now with ~Window ago over pools observed at both times.
+type WindowChange struct {
+	Window             string     `json:"window"`           // "5m" | "15m" | "1h"
+	WithdrawalPct      *float64   `json:"withdrawalPct"`    // price-adjusted liquidity removed (negative = added)
+	NominalChangePct   *float64   `json:"nominalChangePct"` // raw USD reserve change (includes price effect)
+	PriceChangePct     *float64   `json:"priceChangePct"`   // token price change
+	Coverage           *float64   `json:"coverage"`         // share of then-liquidity matched now (0..1)
+	ComparedAt         *time.Time `json:"comparedAt"`       // timestamp of the earlier observation
+	InsufficientReason string     `json:"insufficientReason,omitempty"`
+}
+
+type ExitEstimate struct {
+	SizeUSD     float64 `json:"sizeUsd"`
+	SlippagePct float64 `json:"slippagePct"` // price impact
+	CostPct     float64 `json:"costPct"`     // impact + pool fee
+	CostUSD     float64 `json:"costUsd"`
+}
+
+type ExitAnalysis struct {
+	FeeBps         int            `json:"feeBps"`
+	FeeAssumed     bool           `json:"feeAssumed"`
+	Estimates      []ExitEstimate `json:"estimates"`
+	SafeExitUSD    *float64       `json:"safeExitUsd"`    // largest sell with total cost ≤ MaxCostPct
+	SafeExitTokens *float64       `json:"safeExitTokens"` // same, in token units
+	MaxCostPct     float64        `json:"maxCostPct"`
+	Model          string         `json:"model"`
+}
+
+type Abnormality struct {
+	ZScore        *float64 `json:"zScore"`
+	Abnormal      bool     `json:"abnormal"`
+	SamplesUsed   int      `json:"samplesUsed"`
+	BaselineMean  *float64 `json:"baselineMeanPct"`
+	BaselineStdev *float64 `json:"baselineStdevPct"`
+}
+
+type Classification struct {
+	Status      RiskStatus `json:"status"`
+	Level       RiskLevel  `json:"level,omitempty"` // alert level this status maps to ("" for normal/insufficient)
+	Explanation []string   `json:"explanation"`
+	Signals     []string   `json:"signals"` // machine-readable reasons
+}
+
+type Intelligence struct {
+	Mint             string         `json:"mint"`
+	ComputedAt       time.Time      `json:"computedAt"`
+	Freshness        Freshness      `json:"freshness"`
+	Liquidity        LiquidityNow   `json:"liquidity"`
+	Trend            []WindowChange `json:"trend"`
+	Abnormal         Abnormality    `json:"abnormalWithdrawal"`
+	PriceVsLiquidity string         `json:"priceVsLiquidity"`
+	Exit             ExitAnalysis   `json:"exit"`
+	StabilityScore   *float64       `json:"stabilityScore"` // 0..100
+	IceThickness     *float64       `json:"iceThickness"`   // 0..100
+	IceLabel         string         `json:"iceLabel"`       // thick | firm | thin | cracking | unknown
+	Classification   Classification `json:"classification"`
+	Source           string         `json:"source"`
+	Demo             bool           `json:"demo"`
+	Disclaimer       string         `json:"disclaimer"`
+}
+
+// MaxWithdrawalPct returns the largest known withdrawal across windows (nil if none).
+func (in Intelligence) MaxWithdrawalPct() *float64 {
+	var best *float64
+	for _, w := range in.Trend {
+		if w.WithdrawalPct != nil && (best == nil || *w.WithdrawalPct > *best) {
+			v := *w.WithdrawalPct
+			best = &v
+		}
+	}
+	return best
+}
+
+// Window returns the trend entry for a window label, if present.
+func (in Intelligence) Window(label string) (WindowChange, bool) {
+	for _, w := range in.Trend {
+		if w.Window == label {
+			return w, true
+		}
+	}
+	return WindowChange{}, false
 }

@@ -8,6 +8,7 @@ import { useExitWallet } from '@/features/exit-wallet/data-access/exit-wallet-pr
 import { useCreateWatch, useDeleteWatch, useHoldings, useTokenDetail } from '@/features/exit/data-access/exit-queries'
 import { MonitorUiRiskChip } from '@/features/monitor/ui/monitor-ui-risk-chip'
 import { SellPanel } from '@/features/sell/ui/sell-panel'
+import { TokenUiIntelligence } from '@/features/token/ui/token-ui-intelligence'
 import { ShellUiPage } from '@/features/shell/ui/shell-ui-page'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { formatError } from '@/features/wallet/util/format-error'
@@ -98,6 +99,8 @@ export function TokenFeatureDetail({ mint, highlightAlertId }: { mint: string; h
           )
         ) : null}
       </Card>
+
+      {token?.intelligence ? <TokenUiIntelligence intel={token.intelligence} /> : null}
 
       {token?.risk ? (
         <Card className="gap-2 p-4">
