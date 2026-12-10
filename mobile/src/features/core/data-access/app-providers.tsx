@@ -8,6 +8,7 @@ import type { PropsWithChildren, ReactNode } from 'react'
 
 import { ClusterProvider, useAppCluster } from '@/features/cluster/data-access/cluster-provider'
 import { createClusterProps } from '@/features/cluster/data-access/create-cluster-props'
+import { ExitAuthProvider } from '@/features/auth/data-access/auth-provider'
 import { ExitWalletProvider } from '@/features/exit-wallet/data-access/exit-wallet-provider'
 import { configureNotificationHandling } from '@/features/notifications/data-access/push-notifications'
 import { NotificationsController } from '@/features/notifications/notifications-controller'
@@ -41,11 +42,13 @@ function AppWalletProviders({ children }: PropsWithChildren) {
   return (
     <MobileWalletProvider cluster={cluster} identity={identity}>
       <ExitWalletProvider>
-        <NotificationsController />
-        <View className="flex-1 bg-white dark:bg-black">
-          {children}
-          <ShellUiThemeStatusBar />
-        </View>
+        <ExitAuthProvider>
+          <NotificationsController />
+          <View className="flex-1 bg-white dark:bg-black">
+            {children}
+            <ShellUiThemeStatusBar />
+          </View>
+        </ExitAuthProvider>
       </ExitWalletProvider>
     </MobileWalletProvider>
   )

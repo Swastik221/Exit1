@@ -94,3 +94,32 @@ func TestEngineDefaultsAndValidation(t *testing.T) {
 		t.Fatal("expected too-short poll interval to be rejected")
 	}
 }
+
+func TestSecurityDefaultsAndProductionGuards(t *testing.T) {
+	c, err := Load("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !c.AuthRequired || c.SessionTTL != 12*time.Hour || c.NonceTTL != 5*time.Minute || c.TrustProxyHeaders {
+		t.Fatalf("security defaults: %+v", c)
+	}
+	t.Setenv("EXIT_ENV", "production")
+	t.Setenv("COINGECKO_API_KEY", "k")
+	if _, err := Load(""); err == nil {
+		t.Fatal("production with placeholder auth domain must fail")
+	}
+	t.Setenv("EXIT_AUTH_DOMAIN", "exit.app")
+	t.Setenv("EXIT_AUTH_REQUIRED", "false")
+	t.Setenv("EXIT_DEMO_ENABLED", "false")
+	if _, err := Load(""); err == nil {
+		t.Fatal("production without auth must fail")
+	}
+	t.Setenv("EXIT_AUTH_REQUIRED", "true")
+	if c, err := Load(""); err != nil || c.AuthURI != "https://exit.app" {
+		t.Fatalf("valid production config rejected: %v", err)
+	}
+	t.Setenv("EXIT_QUOTE_IMPACT_WARN_PCT", "20")
+	if _, err := Load(""); err == nil {
+		t.Fatal("warn ≥ ack threshold must fail")
+	}
+}

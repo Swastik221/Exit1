@@ -67,6 +67,10 @@ func (s *signingSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.
 	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "9",
 		OtherAmountThreshold: "8", SlippageBps: r.SlippageBps}, nil
 }
+func (s *signingSwap) Prices(context.Context, ...string) (map[string]jupiter.Price, error) {
+	return nil, nil // prices unavailable: assessment must degrade gracefully
+}
+
 func (s *signingSwap) BuildSwapTransaction(_ context.Context, _ jupiter.Quote, user string) (jupiter.SwapTransaction, error) {
 	pub, _ := solana.DecodePublicKey(user)
 	s.msg = append([]byte{0x80, 1, 0, 1, 2}, pub...)

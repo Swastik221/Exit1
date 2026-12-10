@@ -10,6 +10,7 @@ const statusChip: Record<RiskStatus, { color: 'default' | 'success' | 'warning' 
   significant: { color: 'danger', label: 'Significant' },
   critical: { color: 'danger', label: 'Critical' },
   insufficient_data: { color: 'default', label: 'Not enough data' },
+  stale_data: { color: 'default', label: 'Data stale' },
 }
 
 const usd = (n: number) =>
@@ -69,6 +70,13 @@ export function TokenUiIntelligence({ intel }: { intel: Intelligence }) {
           {line}
         </Text>
       ))}
+
+      <Text className="text-xs text-neutral-500">
+        Data confidence: {intel.dataQuality.confidence}
+        {intel.dataQuality.poolCoverage != null && intel.dataQuality.poolCoverage < 1
+          ? ` · ${Math.round(intel.dataQuality.poolCoverage * 100)}% of recent pool liquidity observed`
+          : ''}
+      </Text>
 
       <Text className="text-xs text-neutral-500">
         {intel.freshness.status === 'fresh' ? 'Updated' : `Data ${intel.freshness.status}`}

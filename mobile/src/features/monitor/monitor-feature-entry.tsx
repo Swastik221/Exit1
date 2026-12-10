@@ -1,4 +1,5 @@
-import { useExitWallet } from '@/features/exit-wallet/data-access/exit-wallet-provider'
+import { useApiWallet } from '@/features/auth/data-access/auth-provider'
+import { useBackendHealth } from '@/features/exit/data-access/exit-queries'
 import { MonitorUiAlerts } from '@/features/monitor/ui/monitor-ui-alerts'
 import { MonitorUiBackendStatus } from '@/features/monitor/ui/monitor-ui-backend-status'
 import { MonitorUiDemo } from '@/features/monitor/ui/monitor-ui-demo'
@@ -8,7 +9,8 @@ import { MonitorUiWatchlist } from '@/features/monitor/ui/monitor-ui-watchlist'
 import { ShellUiPage } from '@/features/shell/ui/shell-ui-page'
 
 export function MonitorFeatureEntry() {
-  const { address } = useExitWallet()
+  const health = useBackendHealth()
+  const address = useApiWallet(health.data?.auth)
 
   return (
     <ShellUiPage>

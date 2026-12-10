@@ -132,7 +132,8 @@ Labels: **thick** ≥ 70, **firm** ≥ 40, **thin** ≥ 15, **cracking** < 15. T
 
 | Status | Rule | Alert level |
 |---|---|---|
-| `insufficient_data` | Latest observation older than `EXIT_STALE_AFTER` (5 m), no observation at all, or no usable pool | – (never alerts) |
+| `stale_data` (M4) | Latest observation older than `EXIT_STALE_AFTER` (5 m) | – (never alerts) |
+| `insufficient_data` | No observation at all, or no usable pool | – (never alerts) |
 | `critical` | Any window withdrawal ≥ critical threshold | `critical` |
 | `significant` | Any window ≥ significant threshold | `high` |
 | `elevated` | Any window ≥ elevated threshold, **or** an abnormal 5-minute withdrawal | `elevated` |
@@ -147,6 +148,33 @@ Default thresholds, in % of price-adjusted liquidity withdrawn:
 | critical | 35 | 50 | 65 |
 
 Every classification carries human `explanation[]` lines and machine-readable `signals[]`. Wording describes what was observed and never predicts an outcome.
+
+## Confidence and data quality (M4)
+
+`intelligence.dataQuality` states how far a result can be trusted. **It does not change the M3 formulas or thresholds.**
+
+```
+score       = coverage × history × consistency        (0 when data is not fresh)
+coverage    = current liquidity / (current + last-known liquidity of pools missing from the latest fetch)
+history     = 1.0 / 0.9 / 0.75 / 0.5   for 3 / 2 / 1 / 0 windows with coverage ≥ 0.5
+consistency = 0.9 if any pool was excluded as contradictory or incomplete, else 1.0
+confidence  = high ≥ 0.8 · medium ≥ 0.5 · low > 0 · none (stale or no data)
+```
+
+**How confidence affects classification (by design, minimally):**
+- It **never lowers** a status. Hiding a real liquidity pull because data is partial would be the wrong failure mode for an exit tool.
+- The only escalation guard is the M3 rule that windows below 50% coverage can't escalate.
+- Confidence is shown in the explanation (medium or low), stored in alert `measurements` (`confidence`, `dataQualityScore`, `poolCoverage`), and appended to push text when it isn't high.
+- **`major_pool_missing`**: when pools holding ≥ 25% of recently observed liquidity disappear from the latest data, EXIT says so explicitly. That could be a delisting, a drain or a data gap. The status is **not** escalated, because missing data is never counted as removed liquidity.
+
+### Behaviour change M3 → M4: `stale_data`
+
+| Situation | M3 status | M4 status |
+|---|---|---|
+| Last observation older than `EXIT_STALE_AFTER` | `insufficient_data` (signal `stale_data`) | **`stale_data`** |
+| Never observed / no usable pool | `insufficient_data` | `insufficient_data` |
+
+Both still never alert and never reset alert state. Tests assert the new behaviour and note the old one.
 
 ## Alert engine (`alerting.Decide`)
 

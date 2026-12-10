@@ -16,7 +16,7 @@ type HoldingsResponse struct {
 }
 
 func (s *Server) walletHoldings(w http.ResponseWriter, r *http.Request) error {
-	wallet, err := pubkeyParam(r)
+	wallet, err := s.pathIdentity(r)
 	if err != nil {
 		return err
 	}
@@ -84,10 +84,9 @@ func (s *Server) tokenDetail(w http.ResponseWriter, r *http.Request) error {
 		detail.Risk = &alerts[0]
 	}
 
-	if wallet := r.URL.Query().Get("wallet"); wallet != "" {
-		if err := domain.ValidateAddress(wallet); err != nil {
-			return badRequest("wallet: " + err.Error())
-		}
+	// Watch status is private: only for the signed-in wallet (or the named
+	// wallet in development mode without auth).
+	if wallet := s.optionalIdentity(r); wallet != "" {
 		watch, err := s.store.FindWatch(ctx, wallet, mint)
 		switch {
 		case err == nil:

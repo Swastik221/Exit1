@@ -32,3 +32,14 @@ export const env = {
   ),
   appName: 'EXIT',
 } as const
+
+const identityHost = new URL(env.appIdentityUri).host
+
+/**
+ * Sign-In With Solana: the app refuses to sign a challenge for any other
+ * domain/URI. Must match the backend's EXIT_AUTH_DOMAIN / EXIT_AUTH_URI.
+ */
+export const authEnv = {
+  domain: (process.env.EXPO_PUBLIC_AUTH_DOMAIN ?? '').trim() || identityHost,
+  uri: readUrl('EXPO_PUBLIC_AUTH_URI', process.env.EXPO_PUBLIC_AUTH_URI, env.appIdentityUri),
+} as const

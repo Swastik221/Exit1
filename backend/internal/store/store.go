@@ -272,6 +272,12 @@ func (s *Store) TokensByMint(ctx context.Context, mints []string) (map[string]do
 	return out, nil
 }
 
+// DeleteDevice removes a push token only if it belongs to wallet.
+func (s *Store) DeleteDevice(ctx context.Context, wallet, pushToken string) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE wallet = ? AND push_token = ?`, wallet, pushToken)
+	return err
+}
+
 func (s *Store) DeleteDeviceByToken(ctx context.Context, pushToken string) error {
 	_, err := s.db.ExecContext(ctx, `DELETE FROM devices WHERE push_token = ?`, pushToken)
 	return err

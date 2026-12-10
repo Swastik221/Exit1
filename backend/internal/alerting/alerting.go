@@ -16,6 +16,8 @@ type Store interface {
 	InsertAlertRecord(ctx context.Context, in domain.AlertInput) (domain.Alert, error)
 	DevicesForMint(ctx context.Context, mint string) ([]domain.Device, error)
 	DeleteDeviceByToken(ctx context.Context, pushToken string) error
+	ClaimDelivery(ctx context.Context, alertID, deviceID int64) (bool, error)
+	FinishDelivery(ctx context.Context, alertID, deviceID int64, status string, attempts int, errMsg string) error
 	Token(ctx context.Context, mint string) (domain.TokenMeta, error)
 }
 
@@ -26,10 +28,12 @@ type Service struct {
 }
 
 type Result struct {
-	Alert     domain.Alert
-	Delivered int
-	Failed    int
-	Pruned    int
+	Alert      domain.Alert
+	Delivered  int
+	Simulated  int
+	Failed     int
+	Pruned     int
+	Duplicates int // already delivered to that device (retry/restart) — skipped
 }
 
 // Raise stores a plain engine alert and notifies watchers.
@@ -65,22 +69,42 @@ func (s *Service) RaiseWith(ctx context.Context, in domain.AlertInput) (Result, 
 		AlertID: alert.ID,
 		Level:   string(level),
 	}
+	simulated := s.Notifier.Mode() == "simulated"
 	for _, d := range devices {
+		claimed, err := s.Store.ClaimDelivery(ctx, alert.ID, d.ID)
+		if err != nil {
+			s.Log.Warn("push ledger", "device_id", d.ID, "err", err)
+			continue
+		}
+		if !claimed {
+			res.Duplicates++
+			continue
+		}
+		status, errMsg := "delivered", ""
 		switch err := s.Notifier.Send(ctx, d.PushToken, msg); {
+		case err == nil && simulated:
+			status = "simulated"
+			res.Simulated++
 		case err == nil:
 			res.Delivered++
 		case errors.Is(err, push.ErrUnregistered):
+			status = "pruned"
 			res.Pruned++
 			if derr := s.Store.DeleteDeviceByToken(ctx, d.PushToken); derr != nil {
 				s.Log.Warn("prune device", "device_id", d.ID, "err", derr)
 			}
 		default:
+			status, errMsg = "failed", err.Error() // FCM errors never include tokens or payloads
 			res.Failed++
-			s.Log.Warn("push failed", "device_id", d.ID, "err", err)
+			s.Log.Warn("push failed", "device_id", d.ID, "alert_id", alert.ID, "transient", push.IsTransient(err), "err", errMsg)
+		}
+		if err := s.Store.FinishDelivery(ctx, alert.ID, d.ID, status, 1, errMsg); err != nil {
+			s.Log.Warn("push ledger", "device_id", d.ID, "err", err)
 		}
 	}
 	s.Log.Info("alert raised", "alert_id", alert.ID, "mint", mint, "level", level,
-		"push_mode", s.Notifier.Mode(), "delivered", res.Delivered, "failed", res.Failed, "pruned", res.Pruned)
+		"push_mode", s.Notifier.Mode(), "delivered", res.Delivered, "simulated", res.Simulated, "failed", res.Failed,
+		"pruned", res.Pruned, "duplicates", res.Duplicates)
 	return res, nil
 }
 

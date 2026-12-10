@@ -189,6 +189,14 @@ type ExitQuote struct {
 	PriceImpactPct string    `json:"priceImpactPct"`
 	RouteLabels    []string  `json:"routeLabels"`
 	ExpiresAt      time.Time `json:"expiresAt"`
+	// M4: freshness, route detail and assessment. The quote is an executable
+	// estimate, not a guarantee: the transaction fails rather than return less
+	// than MinOutAmount.
+	QuotedAt    time.Time        `json:"quotedAt"`
+	ContextSlot uint64           `json:"contextSlot"`
+	Routes      []QuoteRoute     `json:"routes"`
+	Assessment  *QuoteAssessment `json:"assessment"`
+	Disclaimer  string           `json:"disclaimer"`
 }
 
 // UnsignedExitTransaction is a serialized, UNSIGNED transaction for the user's
@@ -275,6 +283,9 @@ const (
 	StatusSignificant      RiskStatus = "significant"
 	StatusCritical         RiskStatus = "critical"
 	StatusInsufficientData RiskStatus = "insufficient_data"
+	// StatusStale (M4): data exists but is older than the stale threshold.
+	// In M3 this case was reported as insufficient_data.
+	StatusStale RiskStatus = "stale_data"
 )
 
 type FreshnessStatus string
@@ -354,6 +365,16 @@ type Classification struct {
 	Signals     []string   `json:"signals"` // machine-readable reasons
 }
 
+// DataQuality (M4) states how much the intelligence can be trusted.
+// It never changes the M3 formulas; see docs/intelligence.md "Confidence".
+type DataQuality struct {
+	Confidence       string   `json:"confidence"`       // high | medium | low | none
+	Score            float64  `json:"score"`            // 0..1
+	PoolCoverage     *float64 `json:"poolCoverage"`     // share of recently seen liquidity present in the latest observation
+	WindowsAvailable int      `json:"windowsAvailable"` // windows (of 3) with adequate coverage
+	Reasons          []string `json:"reasons"`
+}
+
 type Intelligence struct {
 	Mint             string         `json:"mint"`
 	ComputedAt       time.Time      `json:"computedAt"`
@@ -367,6 +388,7 @@ type Intelligence struct {
 	IceThickness     *float64       `json:"iceThickness"`   // 0..100
 	IceLabel         string         `json:"iceLabel"`       // thick | firm | thin | cracking | unknown
 	Classification   Classification `json:"classification"`
+	DataQuality      DataQuality    `json:"dataQuality"`
 	Source           string         `json:"source"`
 	Demo             bool           `json:"demo"`
 	Disclaimer       string         `json:"disclaimer"`
@@ -392,4 +414,38 @@ func (in Intelligence) Window(label string) (WindowChange, bool) {
 		}
 	}
 	return WindowChange{}, false
+}
+
+// ---- Execution quotes (M4) -----------------------------------------------------
+
+// QuoteRoute is one hop/split of a Jupiter route.
+type QuoteRoute struct {
+	Label     string  `json:"label"`
+	AMMKey    string  `json:"ammKey"`
+	Percent   float64 `json:"percent"`
+	InAmount  string  `json:"inAmount"`
+	OutAmount string  `json:"outAmount"`
+	FeeAmount *string `json:"feeAmount,omitempty"`
+	FeeMint   *string `json:"feeMint,omitempty"`
+}
+
+type QuoteWarning struct {
+	Code                    string `json:"code"`
+	Message                 string `json:"message"`
+	RequiresAcknowledgement bool   `json:"requiresAcknowledgement"`
+}
+
+// QuoteAssessment compares an executable Jupiter quote with EXIT's pool-model
+// estimate. The Jupiter quote is authoritative; the estimate is context only.
+type QuoteAssessment struct {
+	InputUSD          *float64       `json:"inputUsd"`       // input value at Jupiter USD prices
+	OutputUSD         *float64       `json:"outputUsd"`      // quoted output value at Jupiter USD prices
+	QuotedCostPct     *float64       `json:"quotedCostPct"`  // 1 − outputUsd/inputUsd (impact + fees + price-source spread)
+	PriceImpactPct    *float64       `json:"priceImpactPct"` // Jupiter's reported impact, percent
+	EngineCostPct     *float64       `json:"engineCostPct"`  // EXIT CPMM estimate for the same USD size
+	DivergencePct     *float64       `json:"divergencePct"`  // quotedCostPct − engineCostPct (percentage points)
+	RiskStatus        RiskStatus     `json:"riskStatus,omitempty"`
+	Warnings          []QuoteWarning `json:"warnings"`
+	RequiresAck       bool           `json:"requiresAcknowledgement"`
+	PricesUnavailable bool           `json:"pricesUnavailable"`
 }

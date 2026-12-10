@@ -292,7 +292,8 @@ func TestPollingFailureIsolatedAndDataGoesStale(t *testing.T) {
 		t.Fatalf("round = %+v", sum)
 	}
 	a := r.intel(mintA)
-	if a.Freshness.Status != domain.Stale || a.Classification.Status != domain.StatusInsufficientData {
+	// M3 reported insufficient_data here; M4 reports stale_data (documented change).
+	if a.Freshness.Status != domain.Stale || a.Classification.Status != domain.StatusStale {
 		t.Fatalf("failed token should go stale, not zero: %+v %+v", a.Freshness, a.Classification)
 	}
 	if a.Liquidity.USD == 0 {

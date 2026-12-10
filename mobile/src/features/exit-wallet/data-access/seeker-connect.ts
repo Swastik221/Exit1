@@ -66,6 +66,15 @@ export async function seekerSignTransaction(transaction: Uint8Array): Promise<Ui
   return signed
 }
 
+export async function seekerSignMessage(address: string, message: Uint8Array): Promise<Uint8Array> {
+  const mod = await requireModule()
+  const [signed] = await mod.SeekerConnect.signMessages([address], [message])
+  if (!signed) {
+    throw new Error('Wallet returned no signed message')
+  }
+  return signed
+}
+
 async function requireModule(): Promise<SeekerModule> {
   const mod = await loadModule()
   if (!mod) {

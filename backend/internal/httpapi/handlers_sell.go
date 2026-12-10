@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/Swastik221/Exit/backend/internal/domain"
+	"github.com/Swastik221/Exit/backend/internal/execution"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
 	"github.com/Swastik221/Exit/backend/internal/solana"
 	"github.com/Swastik221/Exit/backend/internal/store"
@@ -28,9 +29,11 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
 	}
+	req.Wallet = wallet
 	if err := domain.ValidateAddress(req.InputMint); err != nil {
 		return badRequest("inputMint: " + err.Error())
 	}
@@ -55,10 +58,30 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 	q, err := s.swap.Quote(r.Context(), jupiter.QuoteRequest{
 		InputMint: req.InputMint, OutputMint: req.OutputMint, Amount: req.Amount, SlippageBps: req.SlippageBps,
 	})
+	if errors.Is(err, jupiter.ErrNoRoute) {
+		return &APIError{Status: http.StatusUnprocessableEntity, Code: CodeNoRoute,
+			Message: "no route can sell this amount right now (token not tradable or not enough liquidity); try a smaller amount"}
+	}
 	if err != nil {
 		return upstream("could not get a quote from Jupiter", err)
 	}
-	id, expiresAt := s.quotes.put(req.Wallet, q)
+	if q.QuotedAt.IsZero() {
+		q.QuotedAt = s.now()
+	}
+
+	// Assessment: value both legs with Jupiter prices and compare with EXIT's
+	// model. Failures here never block the quote; they are reported.
+	prices, perr := s.swap.Prices(r.Context(), q.InputMint, q.OutputMint)
+	if perr != nil {
+		s.log.Warn("jupiter prices unavailable", "err", perr)
+	}
+	var tokenIntel *domain.Intelligence
+	if in, err := s.store.LatestIntel(r.Context(), req.InputMint); err == nil {
+		tokenIntel = &in
+	}
+	assessment := execution.Assess(q, prices, tokenIntel, s.execCfg)
+
+	id, expiresAt := s.quotes.put(req.Wallet, q, assessment.RequiresAck)
 	writeJSON(w, http.StatusOK, domain.ExitQuote{
 		QuoteID:        id,
 		InputMint:      q.InputMint,
@@ -70,6 +93,11 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 		PriceImpactPct: q.PriceImpactPct,
 		RouteLabels:    q.RouteLabels(),
 		ExpiresAt:      expiresAt.UTC(),
+		QuotedAt:       q.QuotedAt.UTC(),
+		ContextSlot:    q.ContextSlot,
+		Routes:         execution.Routes(q),
+		Assessment:     &assessment,
+		Disclaimer:     execution.Disclaimer,
 	})
 	return nil
 }
@@ -77,6 +105,10 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 type SellTransactionRequest struct {
 	Wallet  string `json:"wallet"`
 	QuoteID string `json:"quoteId"`
+	// AcknowledgeWarnings must be true when the quote's assessment required
+	// acknowledgement (extreme impact / cost). The app sets it only after the
+	// user explicitly confirms those warnings.
+	AcknowledgeWarnings bool `json:"acknowledgeWarnings,omitempty"`
 }
 
 // Deprecated alias used by Phase 1 clients.
@@ -89,8 +121,14 @@ func (s *Server) sellTransaction(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
+	}
+	req.Wallet = wallet
+	if s.quotes.needsAck(req.QuoteID, req.Wallet) && !req.AcknowledgeWarnings {
+		return &APIError{Status: http.StatusConflict, Code: CodeAcknowledgementRequired,
+			Message: "this quote has warnings the user must acknowledge before a transaction is built"}
 	}
 	cached, ok := s.quotes.take(req.QuoteID, req.Wallet)
 	if !ok {
@@ -128,9 +166,11 @@ func (s *Server) sellSubmit(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
 	}
+	req.Wallet = wallet
 	signed, err := base64.StdEncoding.DecodeString(req.SignedTransactionBase64)
 	if err != nil || len(signed) == 0 {
 		return badRequest("signedTransactionBase64 is not valid base64")
@@ -177,6 +217,15 @@ func (s *Server) sellStatus(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err != nil {
 		return err
+	}
+	if s.auth != nil {
+		wallet, err := s.identity(r, "")
+		if err != nil {
+			return err
+		}
+		if wallet != sell.Wallet {
+			return notFound("no sell with this signature was submitted through EXIT") // do not reveal others' sells
+		}
 	}
 	if s.chain != nil && (sell.Status == domain.SellSubmitted || sell.Status == domain.SellConfirmed) {
 		st, err := s.chain.SignatureStatus(r.Context(), sig)

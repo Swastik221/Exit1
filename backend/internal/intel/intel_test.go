@@ -177,8 +177,12 @@ func TestStaleAndMissingDataAreInsufficient(t *testing.T) {
 	}
 	stale := []Point{cpmm("A", ago(20*time.Minute), 1_000_000, 1_000)}
 	in = compute(stale)
-	if in.Freshness.Status != domain.Stale || in.Classification.Status != domain.StatusInsufficientData {
+	// Behaviour change M3 → M4: stale data was "insufficient_data", now "stale_data".
+	if in.Freshness.Status != domain.Stale || in.Classification.Status != domain.StatusStale {
 		t.Fatalf("stale: %s %s", in.Freshness.Status, in.Classification.Status)
+	}
+	if in.DataQuality.Confidence != "none" || in.Classification.Level != "" {
+		t.Fatalf("stale data must have no confidence and no alert level: %+v", in.DataQuality)
 	}
 	if in.IceThickness != nil || len(in.Exit.Estimates) != 0 {
 		t.Fatal("no scores or exit estimates on stale data")
@@ -296,5 +300,68 @@ func TestFeeIsWeightedOverAllPools(t *testing.T) {
 	// 0.9 × 25 + 0.1 × 100 = 32.5 → 33 bps, and mostly assumed.
 	if in.Exit.FeeBps != 33 || !in.Exit.FeeAssumed {
 		t.Fatalf("fee = %d assumed=%v", in.Exit.FeeBps, in.Exit.FeeAssumed)
+	}
+}
+
+// ---- M4 data-quality regressions -------------------------------------------------
+
+func TestConfidenceHighWithFullHistoryAndCoverage(t *testing.T) {
+	in := compute(append(steady("A", 1_000_000, 1_000), steady("B", 500_000, 500)...))
+	q := in.DataQuality
+	if q.Confidence != "high" || q.Score != 1 || q.WindowsAvailable != 3 || *q.PoolCoverage != 1 || len(q.Reasons) != 0 {
+		t.Fatalf("quality = %+v", q)
+	}
+}
+
+func TestConfidenceLowWithoutHistory(t *testing.T) {
+	in := compute([]Point{cpmm("A", now, 1_000_000, 1_000)})
+	if in.DataQuality.Confidence != "medium" || in.DataQuality.WindowsAvailable != 0 || in.DataQuality.Score != 0.5 {
+		t.Fatalf("first observation: %+v", in.DataQuality)
+	}
+}
+
+func TestMajorPoolMissingIsFlaggedButNeverCountedAsWithdrawal(t *testing.T) {
+	// Pool B ($360k) vanishes from the feed; A ($120k) is steady.
+	hist := append(steady("A", 1_000_000, 1_000),
+		cpmm("B", ago(time.Hour), 3_000_000, 3_000), cpmm("B", ago(15*time.Minute), 3_000_000, 3_000), cpmm("B", ago(5*time.Minute), 3_000_000, 3_000))
+	in := compute(hist)
+	if in.Classification.Status != domain.StatusNormal {
+		t.Fatalf("missing pool escalated: %+v", in.Classification)
+	}
+	if !containsSignal(in, "major_pool_missing") || *in.DataQuality.PoolCoverage != 0.25 || in.DataQuality.Confidence != "low" {
+		t.Fatalf("major missing pool not flagged: %+v %v", in.DataQuality, in.Classification.Signals)
+	}
+	if in.Liquidity.USD != 120_000 {
+		t.Fatalf("liquidity must only count observed pools: %v", in.Liquidity.USD)
+	}
+}
+
+func TestContradictoryDataLowersConfidence(t *testing.T) {
+	in := Compute(Input{Mint: "TOKEN", Now: now, History: steady("A", 1_000_000, 1_000),
+		Excluded: []domain.ExcludedPool{{PoolAddress: "X", Reason: "price_outlier"}}}, DefaultConfig())
+	if in.DataQuality.Score != 0.9 || in.DataQuality.Confidence != "high" || len(in.DataQuality.Reasons) != 1 {
+		t.Fatalf("quality = %+v", in.DataQuality)
+	}
+}
+
+func TestExplicitlyDrainedPoolIsRealWithdrawal(t *testing.T) {
+	// A pool REPORTING zero reserve (with valid prices) is an observation, not missing data.
+	hist := []Point{cpmm("A", ago(5*time.Minute), 1_000_000, 1_000), {Pool: "A", TakenAt: now, ReserveUSD: 0, LiquidityUnits: 0, TokenPriceUSD: 0.06, FeeBps: 25}}
+	in := compute(hist)
+	if in.Classification.Status != domain.StatusCritical {
+		t.Fatalf("drained pool: %+v", in.Classification)
+	}
+}
+
+func TestPriceOnlyCrashWithThinHistoryStaysNormalAndHonest(t *testing.T) {
+	// Only a 5m window; price −50% from swaps, no LP change. Must not be called a withdrawal.
+	x, y := 1_000_000.0, 1_000.0
+	x2 := x * 1.414
+	in := compute([]Point{cpmm("A", ago(5*time.Minute), x, y), cpmm("A", now, x2, x*y/x2)})
+	if in.Classification.Status != domain.StatusNormal || in.PriceVsLiquidity != "price_decline_without_liquidity_removal" {
+		t.Fatalf("price crash: %s %+v", in.PriceVsLiquidity, in.Classification)
+	}
+	if in.DataQuality.Confidence != "medium" {
+		t.Fatalf("one window ⇒ medium confidence: %+v", in.DataQuality)
 	}
 }

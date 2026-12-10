@@ -172,12 +172,14 @@ func Compute(in Input, cfg Config) domain.Intelligence {
 	// Pools seen earlier but absent now are reported, not counted as zero.
 	const fetchSkew = 30 * time.Second
 	current := map[string]Point{}
+	var missingReserve float64 // last-known reserve of pools absent from the latest fetch
 	for pool, pts := range byPool {
 		p := pts[len(pts)-1]
 		if last.Sub(p.TakenAt) <= fetchSkew {
 			current[pool] = p
 		} else if in.Now.Sub(p.TakenAt) <= MaxLookback() {
 			out.Liquidity.MissingInLatest = append(out.Liquidity.MissingInLatest, pool)
+			missingReserve += p.ReserveUSD
 		}
 	}
 	sort.Strings(out.Liquidity.MissingInLatest)
@@ -274,7 +276,85 @@ func Compute(in Input, cfg Config) domain.Intelligence {
 	}
 
 	out.PriceVsLiquidity = priceVsLiquidity(out, cfg)
+	out.DataQuality = dataQuality(out, missingReserve, in.Excluded, cfg)
 	out.Classification = Classify(out, cfg)
+	if c := out.DataQuality.Confidence; c == "low" || c == "medium" {
+		out.Classification.Explanation = append(out.Classification.Explanation,
+			fmt.Sprintf("Data confidence is %s: %s.", c, joinReasons(out.DataQuality.Reasons)))
+	}
+	if out.DataQuality.PoolCoverage != nil && *out.DataQuality.PoolCoverage <= 1-MajorPoolMissingShare && out.Freshness.Status == domain.Fresh {
+		out.Classification.Signals = append(out.Classification.Signals, "major_pool_missing")
+		out.Classification.Explanation = append(out.Classification.Explanation, fmt.Sprintf(
+			"Pools holding %.0f%% of recently observed liquidity are missing from the latest data. This can mean a delisting, a drained pool or a data gap; EXIT does not count missing pools as removed liquidity.",
+			(1-*out.DataQuality.PoolCoverage)*100))
+	}
+	return out
+}
+
+// MajorPoolMissingShare: missing pools at or above this share of recent
+// liquidity raise the major_pool_missing signal.
+const MajorPoolMissingShare = 0.25
+
+// dataQuality scores how far the result can be trusted:
+//
+//	score = coverage × history × consistency    (0 if not fresh)
+//	coverage    = current liquidity / (current + last-known liquidity of pools missing from the latest fetch)
+//	history     = 1.0 / 0.9 / 0.75 / 0.5 for 3 / 2 / 1 / 0 windows with adequate coverage
+//	consistency = 0.9 if any pool was excluded as contradictory (price outlier / invalid data), else 1
+//
+// confidence: high ≥ 0.8, medium ≥ 0.5, low > 0, none = 0.
+func dataQuality(in domain.Intelligence, missingReserve float64, excluded []domain.ExcludedPool, cfg Config) domain.DataQuality {
+	q := domain.DataQuality{Reasons: []string{}}
+	if in.Freshness.Status != domain.Fresh || in.Liquidity.PoolCount == 0 {
+		q.Confidence = "none"
+		q.Reasons = append(q.Reasons, "no fresh observation")
+		return q
+	}
+	coverage := 1.0
+	if total := in.Liquidity.USD + missingReserve; total > 0 {
+		coverage = in.Liquidity.USD / total
+	}
+	q.PoolCoverage = &coverage
+	if coverage < 0.95 {
+		q.Reasons = append(q.Reasons, fmt.Sprintf("%.0f%% of recently seen liquidity is missing from the latest data", (1-coverage)*100))
+	}
+	for _, w := range in.Trend {
+		if w.WithdrawalPct != nil && w.Coverage != nil && *w.Coverage >= cfg.MinCoverage {
+			q.WindowsAvailable++
+		}
+	}
+	history := map[int]float64{3: 1, 2: 0.9, 1: 0.75, 0: 0.5}[q.WindowsAvailable]
+	if q.WindowsAvailable < 3 {
+		q.Reasons = append(q.Reasons, fmt.Sprintf("history covers %d of 3 windows", q.WindowsAvailable))
+	}
+	consistency := 1.0
+	for _, e := range excluded {
+		if e.Reason == "price_outlier" || e.Reason == "invalid_reserve_or_price" || e.Reason == "missing_reserve_or_price" {
+			consistency = 0.9
+			q.Reasons = append(q.Reasons, "some pools reported contradictory or incomplete data and were excluded")
+			break
+		}
+	}
+	q.Score = round1(coverage*history*consistency*100) / 100
+	switch {
+	case q.Score >= 0.8:
+		q.Confidence = "high"
+	case q.Score >= 0.5:
+		q.Confidence = "medium"
+	default:
+		q.Confidence = "low"
+	}
+	return q
+}
+
+func joinReasons(r []string) string {
+	if len(r) == 0 {
+		return "no issues detected"
+	}
+	out := r[0]
+	for _, x := range r[1:] {
+		out += "; " + x
+	}
 	return out
 }
 

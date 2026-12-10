@@ -50,6 +50,23 @@ type Config struct {
 	RiskCritical       [3]float64
 	SafeExitMaxCostPct float64
 
+	// Wallet authentication (M4)
+	AuthRequired      bool
+	AuthDomain        string
+	AuthURI           string
+	AuthChainID       string
+	SessionTTL        time.Duration
+	NonceTTL          time.Duration
+	AuthRatePerMin    int
+	TrustProxyHeaders bool
+
+	// Execution quote safety margins (M4)
+	JupiterPriceURL     string
+	QuoteImpactWarnPct  float64
+	QuoteImpactAckPct   float64
+	QuoteCostAckPct     float64
+	QuoteModelMarginPct float64
+
 	DefaultExitMint    string // token users exit into (SOL by default)
 	DefaultSlippageBps int
 	QuoteTTL           time.Duration
@@ -102,6 +119,9 @@ func Load(envFile string) (Config, error) {
 	if err := c.loadEngine(); err != nil {
 		return Config{}, err
 	}
+	if err := c.loadSecurity(); err != nil {
+		return Config{}, err
+	}
 	if c.Env == "production" && c.CoinGeckoAPIKey == "" {
 		return Config{}, errors.New("COINGECKO_API_KEY is required in production")
 	}
@@ -125,6 +145,9 @@ func (c Config) Summary() map[string]string {
 		"demo_enabled":         strconv.FormatBool(c.DemoEnabled),
 		"market_mode":          c.MarketMode(),
 		"monitor_enabled":      strconv.FormatBool(c.MonitorEnabled),
+		"auth_required":        strconv.FormatBool(c.AuthRequired),
+		"auth_domain":          c.AuthDomain,
+		"session_ttl":          c.SessionTTL.String(),
 		"poll_interval":        c.PollInterval.String(),
 		"risk_thresholds":      fmt.Sprintf("elevated=%v significant=%v critical=%v", c.RiskElevated, c.RiskSignificant, c.RiskCritical),
 	}
@@ -254,5 +277,60 @@ func (c *Config) loadEngine() error {
 		return fmt.Errorf("EXIT_SAFE_EXIT_MAX_COST_PCT must be in (0, 50)")
 	}
 	c.SafeExitMaxCostPct = v
+	return nil
+}
+
+func (c *Config) loadSecurity() error {
+	var err error
+	if c.AuthRequired, err = strconv.ParseBool(get("EXIT_AUTH_REQUIRED", "true")); err != nil {
+		return fmt.Errorf("EXIT_AUTH_REQUIRED: %w", err)
+	}
+	c.AuthDomain = get("EXIT_AUTH_DOMAIN", "example.com")
+	c.AuthURI = get("EXIT_AUTH_URI", "https://"+c.AuthDomain)
+	c.AuthChainID = get("EXIT_AUTH_CHAIN_ID", "mainnet")
+	if c.SessionTTL, err = time.ParseDuration(get("EXIT_SESSION_TTL", "12h")); err != nil || c.SessionTTL < 5*time.Minute || c.SessionTTL > 7*24*time.Hour {
+		return fmt.Errorf("EXIT_SESSION_TTL must be between 5m and 168h")
+	}
+	if c.NonceTTL, err = time.ParseDuration(get("EXIT_NONCE_TTL", "5m")); err != nil || c.NonceTTL < 30*time.Second || c.NonceTTL > 15*time.Minute {
+		return fmt.Errorf("EXIT_NONCE_TTL must be between 30s and 15m")
+	}
+	if c.AuthRatePerMin, err = getInt("EXIT_AUTH_RATE_PER_MIN", 20); err != nil || c.AuthRatePerMin < 1 {
+		return fmt.Errorf("EXIT_AUTH_RATE_PER_MIN must be ≥ 1")
+	}
+	if c.TrustProxyHeaders, err = strconv.ParseBool(get("EXIT_TRUST_PROXY_HEADERS", "false")); err != nil {
+		return fmt.Errorf("EXIT_TRUST_PROXY_HEADERS: %w", err)
+	}
+	if !strings.HasPrefix(c.AuthURI, "https://") && c.Env == "production" {
+		return fmt.Errorf("EXIT_AUTH_URI must be https in production")
+	}
+	if c.Env == "production" {
+		if !c.AuthRequired {
+			return fmt.Errorf("EXIT_AUTH_REQUIRED=false is not allowed in production")
+		}
+		if c.AuthDomain == "example.com" {
+			return fmt.Errorf("set EXIT_AUTH_DOMAIN to your real domain in production")
+		}
+	}
+
+	c.JupiterPriceURL = strings.TrimRight(get("JUPITER_PRICE_URL", "https://api.jup.ag/price/v3"), "/")
+	pcts := []struct {
+		key, def string
+		dst      *float64
+	}{
+		{"EXIT_QUOTE_IMPACT_WARN_PCT", "5", &c.QuoteImpactWarnPct},
+		{"EXIT_QUOTE_IMPACT_ACK_PCT", "15", &c.QuoteImpactAckPct},
+		{"EXIT_QUOTE_COST_ACK_PCT", "15", &c.QuoteCostAckPct},
+		{"EXIT_QUOTE_MODEL_MARGIN_PCT", "2", &c.QuoteModelMarginPct},
+	}
+	for _, p := range pcts {
+		v, err := strconv.ParseFloat(get(p.key, p.def), 64)
+		if err != nil || v <= 0 || v > 100 {
+			return fmt.Errorf("%s must be a percentage in (0, 100]", p.key)
+		}
+		*p.dst = v
+	}
+	if c.QuoteImpactWarnPct >= c.QuoteImpactAckPct {
+		return fmt.Errorf("EXIT_QUOTE_IMPACT_WARN_PCT must be below EXIT_QUOTE_IMPACT_ACK_PCT")
+	}
 	return nil
 }

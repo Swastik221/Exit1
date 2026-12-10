@@ -25,6 +25,7 @@ const (
 )
 
 type fakeSwap struct {
+	prices    map[string]jupiter.Price
 	quoteErr  error
 	builtFor  string
 	buildCall int
@@ -36,6 +37,10 @@ func (f *fakeSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.Quo
 	}
 	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "42",
 		OtherAmountThreshold: "40", SlippageBps: r.SlippageBps, PriceImpactPct: "0.1"}, nil
+}
+
+func (f *fakeSwap) Prices(context.Context, ...string) (map[string]jupiter.Price, error) {
+	return f.prices, nil // nil by default: assessment reports prices_unavailable
 }
 
 func (f *fakeSwap) BuildSwapTransaction(_ context.Context, _ jupiter.Quote, user string) (jupiter.SwapTransaction, error) {
@@ -215,5 +220,30 @@ func TestExitQuoteValidationAndUpstream(t *testing.T) {
 	h.swap.quoteErr = errors.New("boom")
 	if rec, out := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1"}); rec.Code != http.StatusBadGateway || errCode(out) != CodeUpstreamFailure {
 		t.Fatalf("upstream = %d %v", rec.Code, out)
+	}
+}
+
+func TestHighCostQuoteRequiresAcknowledgementAndNoRouteIs422(t *testing.T) {
+	h := newHarness(t)
+	// Fake quote: 1000 units ($1000 at $1, 0 decimals) → 42 SOL lamports-units valued ≈ $0 ⇒ ~100% cost.
+	h.swap.prices = map[string]jupiter.Price{mint: {USD: 1, Decimals: 0}, sol: {USD: 1, Decimals: 0}}
+	_, q := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
+	a := q["assessment"].(map[string]any)
+	if a["requiresAcknowledgement"] != true || q["quotedAt"] == nil || q["disclaimer"] == "" {
+		t.Fatalf("quote = %v", q)
+	}
+	id := q["quoteId"]
+	rec, out := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": id})
+	if rec.Code != 409 || errCode(out) != CodeAcknowledgementRequired {
+		t.Fatalf("unacknowledged build: %d %v", rec.Code, out)
+	}
+	// The 409 did not consume the quote; acknowledging succeeds.
+	if rec, _ := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": id, "acknowledgeWarnings": true}); rec.Code != 200 {
+		t.Fatalf("acknowledged build: %d", rec.Code)
+	}
+
+	h.swap.quoteErr = &jupiter.APIError{Status: 400, ErrorCode: "COULD_NOT_FIND_ANY_ROUTE"}
+	if rec, out := h.do(t, "POST", "/v1/sell/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1"}); rec.Code != 422 || errCode(out) != CodeNoRoute {
+		t.Fatalf("no route: %d %v", rec.Code, out)
 	}
 }

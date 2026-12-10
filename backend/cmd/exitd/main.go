@@ -12,8 +12,10 @@ import (
 	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/alerting"
+	"github.com/Swastik221/Exit/backend/internal/auth"
 	"github.com/Swastik221/Exit/backend/internal/coingecko"
 	"github.com/Swastik221/Exit/backend/internal/config"
+	"github.com/Swastik221/Exit/backend/internal/execution"
 	"github.com/Swastik221/Exit/backend/internal/httpapi"
 	"github.com/Swastik221/Exit/backend/internal/intel"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
@@ -89,9 +91,24 @@ func run(log *slog.Logger) error {
 		log.Warn("EXIT_MONITOR_ENABLED=false: background polling disabled (token detail still refreshes on demand)")
 	}
 
+	var authSvc *auth.Service
+	if cfg.AuthRequired {
+		authSvc = auth.NewService(st, auth.Config{
+			Domain: cfg.AuthDomain, URI: cfg.AuthURI, ChainID: cfg.AuthChainID,
+			NonceTTL: cfg.NonceTTL, SessionTTL: cfg.SessionTTL,
+		}, nil)
+	} else {
+		log.Warn("EXIT_AUTH_REQUIRED=false: wallet-scoped routes TRUST client-supplied wallets (development only)")
+	}
+
 	api := httpapi.New(httpapi.Options{
+		Auth:              authSvc,
+		AuthRatePerMinute: cfg.AuthRatePerMin,
+		TrustProxyHeaders: cfg.TrustProxyHeaders,
+		Execution: execution.Config{ImpactWarnPct: cfg.QuoteImpactWarnPct, ImpactAckPct: cfg.QuoteImpactAckPct,
+			CostAckPct: cfg.QuoteCostAckPct, UnderestimateMarginPct: cfg.QuoteModelMarginPct},
 		Store:              st,
-		Swap:               jupiter.New(cfg.JupiterBaseURL, cfg.JupiterAPIKey, nil),
+		Swap:               jupiter.New(cfg.JupiterBaseURL, cfg.JupiterAPIKey, nil).WithPriceURL(cfg.JupiterPriceURL),
 		Chain:              solana.NewRPC(cfg.SolanaRPCURL, nil),
 		Intel:              engine,
 		IntelStaleAfter:    cfg.PollInterval * 2,

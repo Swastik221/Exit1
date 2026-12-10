@@ -66,8 +66,8 @@ func Decide(prev State, in domain.Intelligence, now time.Time, cfg EngineConfig)
 	next := prev
 	next.Mint, next.UpdatedAt = in.Mint, now
 
-	if in.Classification.Status == domain.StatusInsufficientData {
-		return Decision{Suppressed: "insufficient_data"}, next // keep last known level; unknown is not "recovered"
+	if st := in.Classification.Status; st == domain.StatusInsufficientData || st == domain.StatusStale {
+		return Decision{Suppressed: string(st)}, next // keep last known level; unknown is not "recovered"
 	}
 
 	maxW := 0.0
@@ -145,6 +145,9 @@ func Reason(in domain.Intelligence, kind Kind) string {
 		}
 	}
 	parts = append(parts, fmt.Sprintf("Pool liquidity now $%s across %d pool(s).", compactUSD(in.Liquidity.USD), in.Liquidity.PoolCount))
+	if c := in.DataQuality.Confidence; c == "low" || c == "medium" {
+		parts = append(parts, "Data confidence: "+c+".")
+	}
 	if in.Freshness.LastObservedAt != nil {
 		parts = append(parts, "Observed "+in.Freshness.LastObservedAt.Format("15:04 MST")+".")
 	}
@@ -180,6 +183,11 @@ func Measurements(in domain.Intelligence, kind Kind) map[string]any {
 	}
 	if in.Abnormal.ZScore != nil {
 		m["zScore5m"] = *in.Abnormal.ZScore
+	}
+	m["confidence"] = in.DataQuality.Confidence
+	m["dataQualityScore"] = in.DataQuality.Score
+	if in.DataQuality.PoolCoverage != nil {
+		m["poolCoverage"] = *in.DataQuality.PoolCoverage
 	}
 	return m
 }

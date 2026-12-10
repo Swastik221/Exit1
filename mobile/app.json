@@ -46,7 +46,8 @@
         {
           "defaultChannel": "exit-risk-alerts"
         }
-      ]
+      ],
+      "expo-secure-store"
     ],
     "scheme": "exit",
     "slug": "exit",

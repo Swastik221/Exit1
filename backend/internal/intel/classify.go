@@ -8,7 +8,8 @@ import (
 
 // Classify maps intelligence to a risk status with human explanations.
 //
-//	insufficient_data  no fresh observation, or no usable pools
+//	stale_data         last observation older than StaleAfter (M4; M3 used insufficient_data)
+//	insufficient_data  no observation at all, or no usable pools
 //	critical           any window withdrawal ≥ Critical threshold
 //	significant        any window ≥ Significant
 //	elevated           any window ≥ Elevated, OR an abnormal 5m withdrawal
@@ -17,12 +18,16 @@ import (
 // Windows below MinCoverage are reported but do not escalate.
 func Classify(in domain.Intelligence, cfg Config) domain.Classification {
 	switch {
-	case in.Freshness.Status != domain.Fresh:
+	case in.Freshness.Status == domain.Stale:
+		// M4: reported as its own status (M3 reported insufficient_data).
 		age := "unknown"
 		if in.Freshness.AgeSeconds != nil {
 			age = fmt.Sprintf("%.0f min ago", *in.Freshness.AgeSeconds/60)
 		}
-		return insufficient(fmt.Sprintf("Market data is %s (last observation %s); EXIT will not assess risk on old data.", in.Freshness.Status, age), "stale_data")
+		return domain.Classification{Status: domain.StatusStale, Signals: []string{"stale_data"}, Explanation: []string{
+			fmt.Sprintf("Market data is stale (last observation %s); EXIT will not assess risk on old data. Last known values are shown for reference only.", age)}}
+	case in.Freshness.Status != domain.Fresh:
+		return insufficient("No recent market observations for this token.", "no_data")
 	case in.Liquidity.PoolCount == 0:
 		return insufficient("No pool for this token passed data checks in the latest observation.", "no_usable_pools")
 	}

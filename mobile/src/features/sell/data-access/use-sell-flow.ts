@@ -38,6 +38,9 @@ function describe(error: unknown): { message: string; retryable: boolean } {
   if (error instanceof WalletError) {
     return { message: error.message, retryable: error.code !== 'unavailable' }
   }
+  if (error instanceof ApiError && error.code === 'no_route') {
+    return { message: error.message, retryable: true }
+  }
   if (error instanceof ApiError) {
     return { message: error.message, retryable: error.code !== 'invalid_request' }
   }
@@ -63,42 +66,53 @@ export function useSellFlow(mint: string) {
     [mint, wallet.address],
   )
 
-  /** Called ONLY from the user's explicit "Approve in wallet" tap. */
-  const approve = useCallback(async () => {
-    if (state.step !== 'review' || !wallet.address || busy.current) return
-    busy.current = true
-    const { quote } = state
-    const address = wallet.address
-    try {
-      if (Date.parse(quote.expiresAt) <= Date.now()) {
-        throw new ApiError('quote_expired', 'Quote expired; get a new quote')
+  /**
+   * Called ONLY from the user's explicit "Approve in wallet" tap.
+   * acknowledgedWarnings is true only if the user also explicitly confirmed
+   * the quote's warnings (required by the backend for high-impact quotes).
+   */
+  const approve = useCallback(
+    async (acknowledgedWarnings = false) => {
+      if (state.step !== 'review' || !wallet.address || busy.current) return
+      busy.current = true
+      const { quote } = state
+      const address = wallet.address
+      try {
+        if (Date.parse(quote.expiresAt) <= Date.now()) {
+          throw new ApiError('quote_expired', 'Quote expired; get a new quote')
+        }
+        setState({ step: 'preparing', quote })
+        const unsigned = await exitApi.sellTransaction({
+          wallet: address,
+          quoteId: quote.quoteId,
+          acknowledgeWarnings: acknowledgedWarnings || undefined,
+        })
+        const currentBlockHeight = await rpc.getBlockHeight({ commitment: 'confirmed' }).send()
+        const verified = verifyUnsignedExitTransaction({
+          transactionBase64: unsigned.transactionBase64,
+          wallet: address,
+          lastValidBlockHeight: BigInt(unsigned.lastValidBlockHeight),
+          currentBlockHeight,
+        })
+
+        setState({ step: 'awaiting_wallet', quote })
+        const signed = await wallet.signTransaction(verified.bytes)
+
+        setState({ step: 'submitting', quote })
+        const sell = await exitApi.sellSubmit({
+          wallet: address,
+          quoteId: quote.quoteId,
+          signedTransactionBase64: getBase64Decoder().decode(signed),
+        })
+        setState({ step: 'submitted', quote, sell })
+      } catch (error) {
+        setState({ step: 'error', quote, ...describe(error) })
+      } finally {
+        busy.current = false
       }
-      setState({ step: 'preparing', quote })
-      const unsigned = await exitApi.sellTransaction({ wallet: address, quoteId: quote.quoteId })
-      const currentBlockHeight = await rpc.getBlockHeight({ commitment: 'confirmed' }).send()
-      const verified = verifyUnsignedExitTransaction({
-        transactionBase64: unsigned.transactionBase64,
-        wallet: address,
-        lastValidBlockHeight: BigInt(unsigned.lastValidBlockHeight),
-        currentBlockHeight,
-      })
-
-      setState({ step: 'awaiting_wallet', quote })
-      const signed = await wallet.signTransaction(verified.bytes)
-
-      setState({ step: 'submitting', quote })
-      const sell = await exitApi.sellSubmit({
-        wallet: address,
-        quoteId: quote.quoteId,
-        signedTransactionBase64: getBase64Decoder().decode(signed),
-      })
-      setState({ step: 'submitted', quote, sell })
-    } catch (error) {
-      setState({ step: 'error', quote, ...describe(error) })
-    } finally {
-      busy.current = false
-    }
-  }, [state, wallet])
+    },
+    [state, wallet],
+  )
 
   const reset = useCallback(() => setState({ step: 'idle' }), [])
 

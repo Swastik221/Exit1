@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/alerting"
+	"github.com/Swastik221/Exit/backend/internal/auth"
 	"github.com/Swastik221/Exit/backend/internal/domain"
+	"github.com/Swastik221/Exit/backend/internal/execution"
 	"github.com/Swastik221/Exit/backend/internal/jupiter"
 	"github.com/Swastik221/Exit/backend/internal/market"
 	"github.com/Swastik221/Exit/backend/internal/push"
@@ -23,6 +25,7 @@ type Store interface {
 	alerting.Store
 	Ping(ctx context.Context) error
 	UpsertDevice(ctx context.Context, wallet, pushToken string, platform domain.Platform) (domain.Device, error)
+	DeleteDevice(ctx context.Context, wallet, pushToken string) error
 
 	AddWatch(ctx context.Context, wallet, mint string) (domain.Watch, bool, error)
 	RemoveWatch(ctx context.Context, id int64, wallet string) error
@@ -47,6 +50,7 @@ type Store interface {
 
 type SwapBuilder interface {
 	Quote(ctx context.Context, r jupiter.QuoteRequest) (jupiter.Quote, error)
+	Prices(ctx context.Context, mints ...string) (map[string]jupiter.Price, error)
 	BuildSwapTransaction(ctx context.Context, q jupiter.Quote, userPublicKey string) (jupiter.SwapTransaction, error)
 }
 
@@ -64,9 +68,15 @@ type IntelService interface {
 }
 
 type Options struct {
-	Store              Store
-	Swap               SwapBuilder
-	Chain              Chain
+	Store Store
+	Swap  SwapBuilder
+	Chain Chain
+	// Auth enables SIWS sessions. nil = development mode: client-supplied
+	// wallets are trusted (M1–M3 behaviour). Production refuses to start without it.
+	Auth               *auth.Service
+	AuthRatePerMinute  int  // per client IP on /v1/auth/* (default 20)
+	AuthBurst          int  // default 10
+	TrustProxyHeaders  bool // use X-Forwarded-For for rate limiting (only behind your own proxy)
 	Intel              IntelService
 	IntelStaleAfter    time.Duration // token detail refreshes on demand past this age (default 2m)
 	MarketMode         string        // "coingecko_pro" | "geckoterminal_public" (health only)
@@ -76,7 +86,8 @@ type Options struct {
 	DefaultSlippageBps int
 	QuoteTTL           time.Duration
 	DemoEnabled        bool
-	DemoSteps          []DemoStep // nil = DefaultDemoSteps
+	DemoSteps          []DemoStep       // nil = DefaultDemoSteps
+	Execution          execution.Config // quote warning thresholds (zero value = defaults)
 	Now                func() time.Time
 }
 
@@ -84,6 +95,8 @@ type Server struct {
 	store           Store
 	swap            SwapBuilder
 	chain           Chain
+	auth            *auth.Service
+	authLimiter     *ipLimiter
 	intel           IntelService
 	intelStaleAfter time.Duration
 	marketMode      string
@@ -92,6 +105,7 @@ type Server struct {
 	exitMint        string
 	slippage        int
 	quotes          *quoteCache
+	execCfg         execution.Config
 	now             func() time.Time
 
 	demoEnabled bool
@@ -114,8 +128,17 @@ func New(o Options) *Server {
 	if o.Notifier == nil {
 		o.Notifier = push.LogNotifier{Log: o.Logger}
 	}
+	if o.AuthRatePerMinute <= 0 {
+		o.AuthRatePerMinute = 20
+	}
+	if o.AuthBurst <= 0 {
+		o.AuthBurst = 10
+	}
 	if o.IntelStaleAfter <= 0 {
 		o.IntelStaleAfter = 2 * time.Minute
+	}
+	if o.Execution == (execution.Config{}) {
+		o.Execution = execution.DefaultConfig()
 	}
 	if o.DemoSteps == nil {
 		o.DemoSteps = DefaultDemoSteps
@@ -124,6 +147,8 @@ func New(o Options) *Server {
 		store:           o.Store,
 		swap:            o.Swap,
 		chain:           o.Chain,
+		auth:            o.Auth,
+		authLimiter:     newIPLimiter(o.AuthRatePerMinute, o.AuthBurst, o.TrustProxyHeaders, o.Now),
 		intel:           o.Intel,
 		intelStaleAfter: o.IntelStaleAfter,
 		marketMode:      o.MarketMode,
@@ -132,6 +157,7 @@ func New(o Options) *Server {
 		exitMint:        o.DefaultExitMint,
 		slippage:        o.DefaultSlippageBps,
 		quotes:          newQuoteCache(o.QuoteTTL, o.Now),
+		execCfg:         o.Execution,
 		now:             o.Now,
 		demoEnabled:     o.DemoEnabled,
 		demoSteps:       o.DemoSteps,
@@ -140,8 +166,15 @@ func New(o Options) *Server {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", s.handle(s.health))
 
-	// ---- v1 (spec routes, see docs/api.md) ----
+	// ---- auth (SIWS) ----
+	mux.HandleFunc("POST /v1/auth/challenge", s.handle(s.limited(s.authChallenge)))
+	mux.HandleFunc("POST /v1/auth/verify", s.handle(s.limited(s.authVerify)))
+	mux.HandleFunc("GET /v1/auth/session", s.handle(s.authSession))
+	mux.HandleFunc("POST /v1/auth/logout", s.handle(s.authLogout))
+
+	// ---- v1 (spec routes, see docs/api.md). Wallet-scoped routes require a session when auth is enabled. ----
 	mux.HandleFunc("POST /v1/device", s.handle(s.registerDevice))
+	mux.HandleFunc("DELETE /v1/device", s.handle(s.unregisterDevice))
 	mux.HandleFunc("GET /v1/wallet/{pubkey}/holdings", s.handle(s.walletHoldings))
 	mux.HandleFunc("GET /v1/wallet/{pubkey}/watches", s.handle(s.listWatches))
 	mux.HandleFunc("GET /v1/wallet/{pubkey}/alerts", s.handle(s.listAlerts))
@@ -183,6 +216,7 @@ type HealthResponse struct {
 	Push     string    `json:"push"`   // "fcm" | "simulated"
 	Market   string    `json:"market"` // "coingecko_pro" | "geckoterminal_public" | "not_configured"
 	Engine   bool      `json:"engine"` // liquidity engine running
+	Auth     bool      `json:"auth"`   // wallet sessions required on wallet-scoped routes
 	Demo     bool      `json:"demo"`
 }
 
@@ -191,7 +225,7 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) error {
 	defer cancel()
 	resp := HealthResponse{
 		Status: "ok", Version: Version, Time: s.now().UTC(), Database: "ok",
-		Push: s.alerts.Notifier.Mode(), Market: "not_configured", Demo: s.demoEnabled, Engine: s.intel != nil,
+		Push: s.alerts.Notifier.Mode(), Market: "not_configured", Demo: s.demoEnabled, Engine: s.intel != nil, Auth: s.auth != nil,
 	}
 	if s.marketMode != "" {
 		resp.Market = s.marketMode

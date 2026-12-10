@@ -64,15 +64,17 @@ func (s *Server) demoStart(w http.ResponseWriter, r *http.Request) error {
 	if !s.demoEnabled {
 		return &APIError{Status: http.StatusForbidden, Code: CodeNotConfigured, Message: "demo mode is disabled (EXIT_DEMO_ENABLED)"}
 	}
-	if s.intel == nil {
-		return notConfigured("the liquidity engine is not running")
-	}
 	var req DemoStartRequest
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	if err := domain.ValidateAddress(req.Wallet); err != nil {
-		return badRequest("wallet: " + err.Error())
+	wallet, err := s.identity(r, req.Wallet)
+	if err != nil {
+		return err
+	}
+	req.Wallet = wallet
+	if s.intel == nil { // checked after authentication: do not reveal config to anonymous callers
+		return notConfigured("the liquidity engine is not running")
 	}
 	ctx := r.Context()
 	decimals := 6

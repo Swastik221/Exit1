@@ -1,6 +1,11 @@
 import { apiRequest } from '@/lib/api/http-client'
 import type {
   Alert,
+  AuthChallenge,
+  AuthSession,
+  AuthVerifyRequest,
+  SessionInfo,
+  UnregisterDeviceRequest,
   CreateWatchRequest,
   DemoStartResponse,
   Device,
@@ -24,7 +29,18 @@ const enc = encodeURIComponent
 export const exitApi = {
   health: (signal?: AbortSignal) => apiRequest<HealthResponse>('/healthz', { signal, timeoutMs: 5_000 }),
 
+  authChallenge: (wallet: string) =>
+    apiRequest<AuthChallenge>('/v1/auth/challenge', { method: 'POST', body: { wallet } }),
+
+  authVerify: (req: AuthVerifyRequest) => apiRequest<AuthSession>('/v1/auth/verify', { method: 'POST', body: req }),
+
+  authSession: (signal?: AbortSignal) => apiRequest<SessionInfo>('/v1/auth/session', { signal }),
+
+  authLogout: () => apiRequest<void>('/v1/auth/logout', { method: 'POST' }),
+
   registerDevice: (req: RegisterDeviceRequest) => apiRequest<Device>('/v1/device', { method: 'POST', body: req }),
+
+  unregisterDevice: (req: UnregisterDeviceRequest) => apiRequest<void>('/v1/device', { method: 'DELETE', body: req }),
 
   holdings: (wallet: string, signal?: AbortSignal) =>
     apiRequest<HoldingsResponse>(`/v1/wallet/${enc(wallet)}/holdings`, { signal, timeoutMs: 15_000 }),

@@ -27,6 +27,22 @@ Mobile mirror: `mobile/src/lib/api/types.ts` and `mobile/src/lib/api/exit-api.ts
 | `not_configured` | 503 / 403 | an integration is not configured (RPC), or demo mode is disabled |
 | `internal_error` | 500 | unexpected; details logged server-side only |
 
+## Authentication (M4)
+
+Wallet-scoped routes require `Authorization: Bearer <token>` from Sign-In With Solana (full model in [security.md](security.md)). The wallet is taken from the session; a client-supplied `wallet` (body, path or query) is optional and must match it.
+
+| Method | Path | Body | Response |
+|---|---|---|---|
+| POST | `/v1/auth/challenge` | `{wallet}` | `{nonce, message, issuedAt, expiresAt, domain, uri, chainId}`. Sign `message` exactly. |
+| POST | `/v1/auth/verify` | `{wallet, nonce, signature}` (base58 ed25519 over the message bytes) | `{token, wallet, expiresAt}` |
+| GET | `/v1/auth/session` | – | `{wallet, expiresAt}` |
+| POST | `/v1/auth/logout` | – | `204` |
+| DELETE | `/v1/device` | `{pushToken}` | `204` (unregister your own token) |
+
+`/v1/auth/challenge` and `/v1/auth/verify` are rate-limited per client IP (429 `rate_limited` with `Retry-After`).
+
+New error codes: `unauthorized` (401), `forbidden` (403, wallet mismatch), `rate_limited` (429), `no_route` (422, no Jupiter route or untradable), `acknowledgement_required` (409, quote warnings not acknowledged).
+
 ## Endpoints
 
 ### Spec routes
@@ -40,8 +56,8 @@ Mobile mirror: `mobile/src/lib/api/types.ts` and `mobile/src/lib/api/exit-api.ts
 | `POST /watch` | `POST /v1/watch` | `{wallet, mint}` | `201 Watch` new, `200 Watch` existing |
 | `DELETE /watch/{watchId}` | `DELETE /v1/watch/{watchId}` | `?wallet=` **required** | `204` / `404` if not owned by that wallet |
 | `GET /wallet/{pubkey}/watches` | `GET /v1/wallet/{pubkey}/watches` | – | `{items: Watch[]}` |
-| `POST /sell/quote` | `POST /v1/sell/quote` | `{wallet, inputMint, amount, outputMint?, slippageBps?}` | `SellQuote` with `quoteId`, `expiresAt` |
-| — | `POST /v1/sell/transaction` | `{wallet, quoteId}` | `UnsignedSellTransaction` `{transactionBase64, lastValidBlockHeight}` |
+| `POST /sell/quote` | `POST /v1/sell/quote` | `{wallet?, inputMint, amount, outputMint?, slippageBps?}` | `SellQuote` with `quoteId`, `expiresAt`, and (M4) `quotedAt`, `contextSlot`, `routes[]`, `assessment`, `disclaimer`. See [execution.md](execution.md). |
+| — | `POST /v1/sell/transaction` | `{wallet?, quoteId, acknowledgeWarnings?}` | `UnsignedSellTransaction` `{transactionBase64, lastValidBlockHeight}`; 409 if acknowledgement is required |
 | `POST /sell/submit` | `POST /v1/sell/submit` | `{wallet, quoteId, signedTransactionBase64}` | `202 Sell` (`status: "submitted"`) |
 | `GET /sell/{signature}` | `GET /v1/sell/{signature}` | – | `Sell` with refreshed `status`: `submitted` → `confirmed` → `finalized` / `failed` |
 | `POST /demo/start` | `POST /v1/demo/start` | `{wallet}` | `202 {mint, watch, pushMode, steps}` |
@@ -69,14 +85,14 @@ Mobile mirror: `mobile/src/lib/api/types.ts` and `mobile/src/lib/api/exit-api.ts
 |---|---|
 | Current liquidity | `intelligence.liquidity.usd`, `.tokenSideUsd`, `.poolCount`, `.priceUsd` |
 | Liquidity trend | `intelligence.trend[]`: per window `withdrawalPct` (price-adjusted), `nominalChangePct`, `priceChangePct`, `coverage` |
-| Risk classification | `intelligence.classification.status` (`normal`, `elevated`, `significant`, `critical`, `insufficient_data`), `.level`, `.signals[]` |
+| Risk classification | `intelligence.classification.status` (`normal`, `elevated`, `significant`, `critical`, `insufficient_data`, and `stale_data` from M4), `.level`, `.signals[]` |
 | Explanation | `intelligence.classification.explanation[]` |
 | Ice thickness | `intelligence.iceThickness` (0–100), `.iceLabel`, `.stabilityScore` |
 | Estimated exit cost | `intelligence.exit.estimates[]` (`sizeUsd`, `slippagePct`, `costPct`, `costUsd`), `.feeBps` |
 | Safe exit size | `intelligence.exit.safeExitUsd`, `.safeExitTokens`, `.maxCostPct` |
 | Latest alerts | `alerts[]`, `risk` |
 | Data freshness | `intelligence.freshness.status` (`fresh`, `stale`, `missing`), `.lastObservedAt`, `.ageSeconds` |
-| Data quality | `intelligence.liquidity.excludedPools[]` (with reason), `.missingInLatest[]`, `intelligence.abnormalWithdrawal` |
+| Data quality | `intelligence.dataQuality` (M4: `confidence` high/medium/low/none, `score`, `poolCoverage`, `windowsAvailable`, `reasons[]`), `intelligence.liquidity.excludedPools[]`, `.missingInLatest[]`, `intelligence.abnormalWithdrawal` |
 
 Values that cannot be computed are `null`, never a fabricated `0`. **Compatibility:** `market` and `marketStatus` keep their M2 shape and are now derived from the intelligence. `marketStatus` is `ok`, `no_pools`, `unavailable` (stale or missing), or `not_configured` (engine off).
 
@@ -119,7 +135,6 @@ It is sent on the Android channel `exit-risk-alerts`. The app validates the payl
 
 ## Known gaps
 
-- **No wallet authentication yet.** Anyone who knows a wallet address can read its watches and alerts, register a device for it, or delete its watches. Next: Sign-In With Solana sessions.
-- No rate limiting.
+- Rate limiting covers the auth endpoints only (per IP, in-memory, per instance).
 - Holdings are not paginated; a busy wallet returned 3,152 token accounts in testing.
 - Market data: verified live against CoinGecko's free GeckoTerminal API (same JSON as the Pro on-chain API). The Pro endpoint itself is unverified because there's no key yet.

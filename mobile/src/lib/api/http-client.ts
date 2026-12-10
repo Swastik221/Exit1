@@ -1,3 +1,4 @@
+import { clearSession, currentSession } from '@/lib/auth/session-store'
 import { env } from '@/lib/config/env'
 import type { ApiErrorBody, ApiErrorCode } from '@/lib/api/types'
 
@@ -37,10 +38,11 @@ export async function apiRequest<T>(
   try {
     response = await fetch(`${env.exitApiUrl}${path}`, {
       method,
-      headers:
-        body === undefined
-          ? { Accept: 'application/json' }
-          : { Accept: 'application/json', 'Content-Type': 'application/json' },
+      headers: {
+        Accept: 'application/json',
+        ...(body === undefined ? {} : { 'Content-Type': 'application/json' }),
+        ...(currentSession() ? { Authorization: `Bearer ${currentSession()!.token}` } : {}),
+      },
       body: body === undefined ? undefined : JSON.stringify(body),
       signal: controller.signal,
     })
@@ -67,6 +69,9 @@ export async function apiRequest<T>(
 
   if (!response.ok) {
     const err = (json as Partial<ApiErrorBody>)?.error
+    if (response.status === 401 && currentSession()) {
+      void clearSession() // expired or revoked: the UI will ask the user to sign in again
+    }
     throw new ApiError(err?.code ?? 'internal_error', err?.message ?? `HTTP ${response.status}`, response.status)
   }
   return json as T

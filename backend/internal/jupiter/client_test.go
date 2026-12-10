@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 const (
@@ -84,5 +85,42 @@ func TestAPIError(t *testing.T) {
 	var apiErr *APIError
 	if !errors.As(err, &apiErr) || apiErr.Status != http.StatusBadRequest {
 		t.Fatalf("expected APIError 400, got %v", err)
+	}
+}
+
+func TestNoRouteErrorsAreTyped(t *testing.T) {
+	for _, code := range []string{"COULD_NOT_FIND_ANY_ROUTE", "TOKEN_NOT_TRADABLE"} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			io.WriteString(w, `{"error":"x","errorCode":"`+code+`"}`)
+		}))
+		_, err := New(srv.URL, "", srv.Client()).Quote(context.Background(), QuoteRequest{InputMint: mintIn, OutputMint: mintOut, Amount: "1", SlippageBps: 50})
+		srv.Close()
+		if !errors.Is(err, ErrNoRoute) {
+			t.Fatalf("%s: expected ErrNoRoute, got %v", code, err)
+		}
+	}
+}
+
+func TestTimeoutIsAnErrorNotAQuote(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		time.Sleep(200 * time.Millisecond)
+		io.WriteString(w, quoteJSON)
+	}))
+	defer srv.Close()
+	c := New(srv.URL, "", &http.Client{Timeout: 50 * time.Millisecond})
+	if _, err := c.Quote(context.Background(), QuoteRequest{InputMint: mintIn, OutputMint: mintOut, Amount: "1", SlippageBps: 50}); err == nil {
+		t.Fatal("expected timeout error")
+	}
+}
+
+func TestPrices(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		io.WriteString(w, `{"`+mintIn+`":{"usdPrice":0.5,"decimals":6,"blockId":9},"`+mintOut+`":null}`)
+	}))
+	defer srv.Close()
+	p, err := New("", "", srv.Client()).WithPriceURL(srv.URL).Prices(context.Background(), mintIn, mintOut)
+	if err != nil || p[mintIn].USD != 0.5 || p[mintIn].Decimals != 6 || len(p) != 1 {
+		t.Fatalf("prices = %+v %v", p, err)
 	}
 }

@@ -49,8 +49,10 @@ docs/      API contract and architecture notes
 | `internal/solana` | RPC (holdings, broadcast, status), base58, signed-vs-built transaction check |
 | `internal/push` | `Notifier`: FCM HTTP v1, or a **simulated** logger when Firebase is not configured |
 | `internal/alerting` | Alert engine (crossings, cooldowns, repeated deterioration, sustained drain) + store/push alerts |
+| `internal/auth` | Sign-In With Solana: nonces, signature verification, hashed sessions ([docs/security.md](docs/security.md)) |
+| `internal/execution` | Jupiter quote assessment, warnings and acknowledgement, EXIT-model comparison harness ([docs/execution.md](docs/execution.md)) |
 
-API reference: [docs/api.md](docs/api.md).
+API reference: [docs/api.md](docs/api.md). Security: [docs/security.md](docs/security.md). Notifications: [docs/notifications.md](docs/notifications.md).
 
 ## Prerequisites
 
@@ -83,14 +85,28 @@ Install, `adb reverse`, release signing and FCM setup: [docs/android.md](docs/an
 
 Demo: with the backend running (`EXIT_DEMO_ENABLED=true`, the default in development), connect a wallet and tap **Start demo**. A synthetic DEMO token gets three labelled `[Demo]` alerts over about 20 seconds.
 
-For push notifications, add your Firebase `google-services.json` (gitignored) and set
-`android.googleServicesFile` in `app.json`.
+For push notifications, add your Firebase `google-services.json` to `mobile/` (gitignored); `app.config.js` picks it up
+automatically. Backend setup: [docs/notifications.md](docs/notifications.md).
+
+## Configuration essentials (M4)
+
+| Variable | Default | Notes |
+|---|---|---|
+| `EXIT_AUTH_REQUIRED` | `true` | Must be true in production |
+| `EXIT_AUTH_DOMAIN` / `EXIT_AUTH_URI` | `example.com` / `https://example.com` | Must equal the app's `EXPO_PUBLIC_AUTH_DOMAIN` / `EXPO_PUBLIC_AUTH_URI`; production refuses the placeholder |
+| `EXIT_SESSION_TTL` / `EXIT_NONCE_TTL` | `12h` / `5m` | |
+| `EXIT_QUOTE_IMPACT_WARN_PCT` / `_ACK_PCT` / `EXIT_QUOTE_COST_ACK_PCT` | 5 / 15 / 15 | Quote warnings; acknowledgement thresholds |
+| `FCM_CREDENTIALS_FILE` | unset = simulated push | Firebase **service-account** JSON (backend only) |
+
+Full lists: `backend/.env.example`, `mobile/.env.example`.
 
 ## Known limitations
 
 - **No APK has been built yet.** The native Gradle build downloaded all toolchains, then failed with `No space left on device`. Wallet connect/sign has **not** been exercised on a device.
 - **Push is simulated** until Firebase files exist. The backend `/healthz` reports `push: "simulated"`, and the app's local test notification is labelled as simulated.
-- No wallet authentication on the API yet (SIWS planned). No rate limiting.
+- Wallet authentication (SIWS) and per-IP auth rate limiting are implemented but **not yet tested with a real wallet on a device**.
+- Real FCM delivery is untested (no Firebase credentials); simulated mode is clearly labelled.
+- EXIT's exit-cost model can be off in **both** directions versus Jupiter (see docs/execution.md). The Jupiter quote is authoritative.
 - Market data runs live on CoinGecko's free GeckoTerminal API (development; ≈10 tokens at a 60s interval). Production needs `COINGECKO_API_KEY`. Exit-cost math assumes constant-product pools; concentrated-liquidity pools are approximated (see docs/intelligence.md).
 - Holdings are not paginated.
 
