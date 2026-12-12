@@ -179,6 +179,10 @@ func (c *Client) BuildSwapTransaction(ctx context.Context, quote Quote, userPubl
 		"userPublicKey":           userPublicKey,
 		"wrapAndUnwrapSol":        true,
 		"dynamicComputeUnitLimit": true,
+		// Automatic priority fee, capped: thin-pool exits are time-critical.
+		"prioritizationFeeLamports": map[string]any{
+			"priorityLevelWithMaxLamports": map[string]any{"priorityLevel": "veryHigh", "maxLamports": 1_000_000},
+		},
 	})
 	if err != nil {
 		return SwapTransaction{}, err
@@ -230,5 +234,5 @@ func truncate(s string, n int) string {
 	if len(s) <= n {
 		return s
 	}
-	return s[:n] + "…"
+	return s[:n] + "..."
 }
