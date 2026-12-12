@@ -13,11 +13,13 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/Swastik221/Exit/backend/internal/domain"
 )
 
 const (
 	MintWrappedSOL = "So11111111111111111111111111111111111111112"
-	MintUSDC       = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
+	MintUSDC       = domain.MintUSDC
 )
 
 type Config struct {
@@ -93,7 +95,7 @@ func Load(envFile string) (Config, error) {
 		JupiterAPIKey:        os.Getenv("JUPITER_API_KEY"),
 		SolanaRPCURL:         get("SOLANA_RPC_URL", "https://api.mainnet-beta.solana.com"),
 		FCMCredentialsFile:   os.Getenv("FCM_CREDENTIALS_FILE"),
-		DefaultExitMint:      get("EXIT_DEFAULT_EXIT_MINT", MintWrappedSOL),
+		DefaultExitMint:      get("EXIT_DEFAULT_EXIT_MINT", MintUSDC),
 	}
 
 	var err error
@@ -103,8 +105,12 @@ func Load(envFile string) (Config, error) {
 	if c.DefaultSlippageBps < 1 || c.DefaultSlippageBps > 5000 {
 		return Config{}, fmt.Errorf("EXIT_DEFAULT_SLIPPAGE_BPS must be between 1 and 5000, got %d", c.DefaultSlippageBps)
 	}
-	if c.QuoteTTL, err = time.ParseDuration(get("EXIT_QUOTE_TTL", "30s")); err != nil {
+	if c.QuoteTTL, err = time.ParseDuration(get("EXIT_QUOTE_TTL", "60s")); err != nil {
 		return Config{}, fmt.Errorf("EXIT_QUOTE_TTL: %w", err)
+	}
+	// The quote carries a transaction whose blockhash lives about 60-90s.
+	if c.QuoteTTL < 10*time.Second || c.QuoteTTL > 90*time.Second {
+		return Config{}, fmt.Errorf("EXIT_QUOTE_TTL must be between 10s and 90s (blockhash lifetime), got %s", c.QuoteTTL)
 	}
 	if c.Env != "development" && c.Env != "production" {
 		return Config{}, fmt.Errorf("EXIT_ENV must be development or production, got %q", c.Env)
@@ -228,8 +234,8 @@ func (c *Config) loadEngine() error {
 		dst      *time.Duration
 		min      time.Duration
 	}{
-		{"EXIT_POLL_INTERVAL", "60s", &c.PollInterval, 10 * time.Second},
-		{"EXIT_SNAPSHOT_RETENTION", "72h", &c.SnapshotRetention, 24 * time.Hour},
+		{"EXIT_POLL_INTERVAL", "20s", &c.PollInterval, 10 * time.Second},
+		{"EXIT_SNAPSHOT_RETENTION", "24h", &c.SnapshotRetention, 24 * time.Hour},
 		{"EXIT_STALE_AFTER", "5m", &c.StaleAfter, time.Minute},
 	}
 	for _, d := range durations {
