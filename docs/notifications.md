@@ -10,7 +10,7 @@
 **M4 verification status: real delivery has NOT been tested.** No Firebase project or credentials were available. The FCM client is tested against a local HTTP server that speaks FCM's error format, and the app's routing logic is unit-tested.
 
 ## Backend behaviour
-- **Registration:** `POST /v1/device {pushToken, platform}` binds the token to the **session wallet** (an upsert by token, so a token moving to another wallet is reassigned). `DELETE /v1/device {pushToken}` unregisters (the app calls it on sign-out or disconnect). You can only remove your own tokens.
+- **Registration:** `POST /v1/device {pubkey, fcmToken, platform}` (204) binds the token to the **session wallet** (an upsert by token, so a token moving to another wallet is reassigned). `DELETE /v1/device {pushToken}` unregisters (the app calls it on sign-out or disconnect). You can only remove your own tokens.
 - **Token rotation:** the app listens for FCM token changes and re-registers the new token for the signed-in wallet.
 - **Invalid tokens:** UNREGISTERED (404), an "invalid registration token" INVALID_ARGUMENT, and SENDER_ID_MISMATCH all cause the token to be **deleted** (ledger status `pruned`).
 - **Retries:** network errors, 429, 5xx, UNAVAILABLE, INTERNAL and QUOTA_EXCEEDED are retried up to 3 attempts with 1s/2s backoff, honouring `Retry-After`. Other 4xx errors are permanent (`failed`, not retried).
@@ -23,7 +23,8 @@
 ## Mobile behaviour (unchanged routing, now auth-aware)
 - Permission, the Android channel `exit-risk-alerts`, and the native FCM token come from Expo Notifications.
 - Registration happens only for the **signed-in** wallet.
-- Foreground: a banner is shown and alert and token data are refreshed. Background taps and killed-app cold starts route to `/token/[mint]?alertId=…`, deduplicated per notification (unit-tested).
+- Permission is requested once when a wallet connects; the result shows on the Home wallet card.
+- Foreground: a banner is shown and alert and token data are refreshed. Background taps and killed-app cold starts route to `/token/[mint]?alertId=...&from=<thicknessBefore>`, deduplicated per notification (unit-tested). The screen records the tap, shows the alert, lets the ice crack from its pre-alert thickness to now, and opens the sell sheet with a route for the whole position already being fetched.
 - The "Send local test notification (simulated, not FCM)" button exercises display and routing without FCM.
 
 ## Steps to enable real delivery
@@ -32,4 +33,5 @@
 3. Rebuild the native app (`npx expo prebuild -p android`, then `./gradlew assembleDebug`). The app can now obtain FCM tokens.
 4. In Firebase, go to Project settings → Service accounts → Generate new private key. Store it **outside the repo**, for example at `/etc/exit/fcm-service-account.json` with mode 0600.
 5. Set `FCM_CREDENTIALS_FILE=/etc/exit/fcm-service-account.json` for the backend and restart. Check that `/healthz` shows `push: "fcm"`.
-6. On a device: sign in, tap **Enable alerts**, then `POST /v1/demo/start`. Expect three `[Demo]` pushes, and a tap should open the DEMO token screen. Confirm `push_deliveries` rows show `delivered`.
+6. On a device: connect the wallet and allow notifications when asked, then tap **Start demo** (or `POST /v1/demo/start {pubkey}`). Expect one `[Demo]` push at about t+35s; tapping it opens the demo token, the ice cracks, and the sell sheet opens. Confirm `push_deliveries` rows show `delivered` and the alert row has `delivered_at` and `tapped_at`.
+7. Latency: lock the phone, run `go run ./cmd/pushlatency -wallet <pubkey> -n 10` on the backend box, and note when each notification appears.
