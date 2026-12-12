@@ -293,7 +293,7 @@ func retryable(err error) bool {
 	return true // network errors
 }
 
-// backoff: exponential 1s, 2s, 4s… (cap 30s) with ±20% jitter; Retry-After wins if larger.
+// backoff: exponential 1s, 2s, 4s... (cap 30s) with ±20% jitter; Retry-After wins if larger.
 func backoff(attempt int, err error) time.Duration {
 	d := time.Second << (attempt - 1)
 	if d > 30*time.Second {
@@ -381,4 +381,70 @@ func num(s string) float64 {
 		return math.NaN()
 	}
 	return f
+}
+
+// TokenInfo is the token-level data behind the verdict card. Strings keep the
+// API's own vocabulary ("yes"/"no"/"unknown") for authorities.
+type TokenInfo struct {
+	Symbol, Name    string
+	Decimals        *int
+	MintAuthority   string  // tokens/{addr}/info: mint_authority
+	FreezeAuthority string  // tokens/{addr}/info: freeze_authority
+	Top10Pct        float64 // tokens/{addr}/info: holders.distribution_percentage.top_10 (NaN if unknown)
+	HolderCount     int
+	FDVUSD          float64 // tokens/{addr}: fdv_usd (NaN if unknown)
+	ReserveUSD      float64 // tokens/{addr}: total_reserve_in_usd
+}
+
+// TokenInfo calls tokens/{addr} and tokens/{addr}/info (two requests).
+func (c *Client) TokenInfo(ctx context.Context, mint string) (TokenInfo, error) {
+	var tok struct {
+		Data struct {
+			Attributes struct {
+				Symbol       string  `json:"symbol"`
+				Name         string  `json:"name"`
+				Decimals     *int    `json:"decimals"`
+				FDVUSD       *string `json:"fdv_usd"`
+				TotalReserve string  `json:"total_reserve_in_usd"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	base := fmt.Sprintf("%s/networks/%s/tokens/%s", c.pathPrefix, network, url.PathEscape(mint))
+	if err := c.get(ctx, base, &tok); err != nil {
+		return TokenInfo{}, err
+	}
+	a := tok.Data.Attributes
+	out := TokenInfo{Symbol: a.Symbol, Name: a.Name, Decimals: a.Decimals, ReserveUSD: num(a.TotalReserve), FDVUSD: math.NaN(), Top10Pct: math.NaN()}
+	if a.FDVUSD != nil && *a.FDVUSD != "" {
+		out.FDVUSD = num(*a.FDVUSD)
+	}
+	var info struct {
+		Data struct {
+			Attributes struct {
+				MintAuthority   *string `json:"mint_authority"`
+				FreezeAuthority *string `json:"freeze_authority"`
+				Holders         *struct {
+					Count        int               `json:"count"`
+					Distribution map[string]string `json:"distribution_percentage"`
+				} `json:"holders"`
+			} `json:"attributes"`
+		} `json:"data"`
+	}
+	if err := c.get(ctx, base+"/info", &info); err != nil {
+		return out, nil // the token call succeeded; authorities stay unknown
+	}
+	ia := info.Data.Attributes
+	if ia.MintAuthority != nil {
+		out.MintAuthority = *ia.MintAuthority
+	}
+	if ia.FreezeAuthority != nil {
+		out.FreezeAuthority = *ia.FreezeAuthority
+	}
+	if ia.Holders != nil {
+		out.HolderCount = ia.Holders.Count
+		if v, ok := ia.Holders.Distribution["top_10"]; ok && v != "" {
+			out.Top10Pct = num(v)
+		}
+	}
+	return out, nil
 }
