@@ -3,6 +3,7 @@ package httpapi
 import (
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"math/big"
 	"net/http"
 	"strings"
@@ -15,11 +16,28 @@ import (
 )
 
 type SellQuoteRequest struct {
-	Wallet      string `json:"wallet"`
-	InputMint   string `json:"inputMint"`
-	Amount      string `json:"amount"`
+	// Build spec names.
+	Pubkey    string `json:"pubkey,omitempty"`
+	Mint      string `json:"mint,omitempty"`
+	AmountRaw string `json:"amountRaw,omitempty"`
+	AlertID   *int64 `json:"alertId,omitempty"` // the alert the user tapped, if any (recorded on the sell)
+	// Earlier names, still accepted.
+	Wallet      string `json:"wallet,omitempty"`
+	InputMint   string `json:"inputMint,omitempty"`
+	Amount      string `json:"amount,omitempty"`
 	OutputMint  string `json:"outputMint,omitempty"`
 	SlippageBps int    `json:"slippageBps,omitempty"`
+}
+
+// pick returns the one value two aliases agree on.
+func pick(field, a, b string) (string, error) {
+	if a != "" && b != "" && a != b {
+		return "", badRequest(field + ": conflicting values")
+	}
+	if a != "" {
+		return a, nil
+	}
+	return b, nil
 }
 
 // Deprecated alias used by Phase 1 clients.
@@ -30,7 +48,17 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	wallet, err := s.identity(r, req.Wallet)
+	claimed, err := pick("pubkey", req.Pubkey, req.Wallet)
+	if err != nil {
+		return err
+	}
+	if req.InputMint, err = pick("mint", req.Mint, req.InputMint); err != nil {
+		return err
+	}
+	if req.Amount, err = pick("amountRaw", req.AmountRaw, req.Amount); err != nil {
+		return err
+	}
+	wallet, err := s.identity(r, claimed)
 	if err != nil {
 		return err
 	}
@@ -49,8 +77,22 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 	if req.InputMint == req.OutputMint {
 		return badRequest("inputMint and outputMint must differ")
 	}
+	var tokenIntel *domain.Intelligence
+	if in, err := s.store.LatestIntel(r.Context(), req.InputMint); err == nil {
+		tokenIntel = &in
+	}
+	slippageReason := "Requested by the app."
 	if req.SlippageBps == 0 {
-		req.SlippageBps = s.slippage
+		req.SlippageBps, slippageReason = s.slippage, fmt.Sprintf("Default tolerance (%.1f%%): no recent pool data for this token.", float64(s.slippage)/100)
+		if tokenIntel != nil && tokenIntel.Liquidity.PriceUSD != nil {
+			if metas, err := s.store.TokensByMint(r.Context(), []string{req.InputMint}); err == nil && metas[req.InputMint].Decimals != nil {
+				if ui, ok := uiAmount(req.Amount, *metas[req.InputMint].Decimals); ok {
+					if bps, why, ok := slippageFor(tokenIntel, ui**tokenIntel.Liquidity.PriceUSD); ok {
+						req.SlippageBps, slippageReason = bps, why
+					}
+				}
+			}
+		}
 	}
 	if req.SlippageBps < 1 || req.SlippageBps > 5000 {
 		return badRequest("slippageBps must be between 1 and 5000")
@@ -76,31 +118,57 @@ func (s *Server) sellQuote(w http.ResponseWriter, r *http.Request) error {
 	if perr != nil {
 		s.log.Warn("jupiter prices unavailable", "err", perr)
 	}
-	var tokenIntel *domain.Intelligence
-	if in, err := s.store.LatestIntel(r.Context(), req.InputMint); err == nil {
-		tokenIntel = &in
-	}
 	assessment := execution.Assess(q, prices, tokenIntel, s.execCfg)
 
-	id, expiresAt := s.quotes.put(req.Wallet, q, assessment.RequiresAck)
+	// Build at tap time (never when the alert fires: a blockhash lives ~60-90s).
+	// The wallet signs and sends this exact transaction.
+	tx, err := s.swap.BuildSwapTransaction(r.Context(), q, req.Wallet)
+	if err != nil {
+		return upstream("could not build the swap transaction", err)
+	}
+	raw, err := base64.StdEncoding.DecodeString(tx.TransactionBase64)
+	if err != nil {
+		return upstream("Jupiter returned an invalid transaction", err)
+	}
+
+	id, expiresAt := s.quotes.put(cachedQuote{wallet: req.Wallet, quote: q, requiresAck: assessment.RequiresAck,
+		tx: raw, alertID: req.AlertID})
+	labels := q.RouteLabels()
 	writeJSON(w, http.StatusOK, domain.ExitQuote{
-		QuoteID:        id,
-		InputMint:      q.InputMint,
-		OutputMint:     q.OutputMint,
-		InAmount:       q.InAmount,
-		OutAmount:      q.OutAmount,
-		MinOutAmount:   q.OtherAmountThreshold,
-		SlippageBps:    q.SlippageBps,
-		PriceImpactPct: q.PriceImpactPct,
-		RouteLabels:    q.RouteLabels(),
-		ExpiresAt:      expiresAt.UTC(),
-		QuotedAt:       q.QuotedAt.UTC(),
-		ContextSlot:    q.ContextSlot,
-		Routes:         execution.Routes(q),
-		Assessment:     &assessment,
-		Disclaimer:     execution.Disclaimer,
+		QuoteID:              id,
+		InputMint:            q.InputMint,
+		OutputMint:           q.OutputMint,
+		InAmount:             q.InAmount,
+		OutAmount:            q.OutAmount,
+		MinOutAmount:         q.OtherAmountThreshold,
+		SlippageBps:          q.SlippageBps,
+		SlippageReason:       slippageReason,
+		PriceImpactPct:       q.PriceImpactPct,
+		RouteLabels:          labels,
+		RouteLabel:           strings.Join(labels, " > "),
+		ExpiresAt:            expiresAt.UTC(),
+		QuotedAt:             q.QuotedAt.UTC(),
+		ContextSlot:          q.ContextSlot,
+		Routes:               execution.Routes(q),
+		Assessment:           &assessment,
+		Disclaimer:           execution.Disclaimer,
+		OutUSDC:              usdcAmount(q.OutputMint, q.OutAmount),
+		UnsignedTxBase64:     tx.TransactionBase64,
+		LastValidBlockHeight: tx.LastValidBlockHeight,
 	})
 	return nil
+}
+
+// usdcAmount converts a raw USDC amount to UI units (nil for other mints).
+func usdcAmount(mint, raw string) *float64 {
+	if mint != domain.MintUSDC {
+		return nil
+	}
+	v, ok := uiAmount(raw, 6)
+	if !ok {
+		return nil
+	}
+	return &v
 }
 
 type SellTransactionRequest struct {
@@ -195,36 +263,51 @@ func quoteDrift(reviewed cachedQuote, fresh jupiter.Quote, cfg execution.Config)
 }
 
 type SellSubmitRequest struct {
-	Wallet                  string `json:"wallet"`
-	QuoteID                 string `json:"quoteId"`
-	SignedTransactionBase64 string `json:"signedTransactionBase64"`
+	// Build spec: the wallet signed AND sent the transaction; this only records it.
+	QuoteID   string `json:"quoteId"`
+	Signature string `json:"signature,omitempty"`
+	Pubkey    string `json:"pubkey,omitempty"`
+	Wallet    string `json:"wallet,omitempty"`
+	// Legacy relay path: EXIT sends a transaction the wallet only signed.
+	SignedTransactionBase64 string `json:"signedTransactionBase64,omitempty"`
 }
 
-// sellSubmit relays a transaction the user's wallet signed on-device. It only
-// accepts the exact transaction EXIT built for that quote, validly signed by
-// the wallet. EXIT never signs.
+// sellSubmit records a sell. With a signature (the spec flow) the wallet has
+// already submitted the transaction: EXIT records it, confirms it against RPC
+// in the background and schedules the one-hour re-price. With a signed
+// transaction (legacy) EXIT relays it, accepting only the exact transaction
+// it built for that quote, validly signed by the wallet. EXIT never signs.
 func (s *Server) sellSubmit(w http.ResponseWriter, r *http.Request) error {
 	var req SellSubmitRequest
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	wallet, err := s.identity(r, req.Wallet)
+	claimed, err := pick("pubkey", req.Pubkey, req.Wallet)
 	if err != nil {
 		return err
 	}
-	req.Wallet = wallet
+	wallet, err := s.identity(r, claimed)
+	if err != nil {
+		return err
+	}
+	switch {
+	case req.Signature != "" && req.SignedTransactionBase64 != "":
+		return badRequest("send either signature or signedTransactionBase64, not both")
+	case req.Signature != "":
+		return s.recordWalletSell(w, r, wallet, req)
+	}
 	signed, err := base64.StdEncoding.DecodeString(req.SignedTransactionBase64)
 	if err != nil || len(signed) == 0 {
-		return badRequest("signedTransactionBase64 is not valid base64")
+		return badRequest("signature or signedTransactionBase64 is required")
 	}
 	if s.chain == nil {
 		return notConfigured("Solana RPC is not configured")
 	}
-	built, ok := s.quotes.takeBuilt(req.QuoteID, req.Wallet)
+	built, ok := s.quotes.takeBuilt(req.QuoteID, wallet)
 	if !ok {
 		return &APIError{Status: http.StatusGone, Code: CodeQuoteExpired, Message: "transaction expired or unknown; request a new quote"}
 	}
-	signature, err := solana.VerifySignedMatchesBuilt(built.tx, signed, req.Wallet)
+	signature, err := solana.VerifySignedMatchesBuilt(built.tx, signed, wallet)
 	if err != nil {
 		return &APIError{Status: http.StatusUnprocessableEntity, Code: CodeTransactionRejected, Message: err.Error()}
 	}
@@ -235,19 +318,58 @@ func (s *Server) sellSubmit(w http.ResponseWriter, r *http.Request) error {
 	if sent != "" && sent != signature {
 		s.log.Warn("rpc returned unexpected signature", "expected", signature, "got", sent)
 	}
+	var alertID *int64
+	if q, ok := s.quotes.lookup(req.QuoteID, wallet); ok {
+		alertID = q.alertID
+	}
 	sell, err := s.store.CreateSell(r.Context(), domain.Sell{
-		Signature: signature, Wallet: req.Wallet, QuoteID: req.QuoteID,
+		Signature: signature, Wallet: wallet, QuoteID: req.QuoteID, Source: "relay", AlertID: alertID,
 		InputMint: built.quote.InputMint, OutputMint: built.quote.OutputMint,
 		InAmount: built.quote.InAmount, OutAmount: built.quote.OutAmount, Status: domain.SellSubmitted,
 	})
 	if err != nil {
 		return err
 	}
+	s.confirmInBackground(sell)
 	writeJSON(w, http.StatusAccepted, sell)
 	return nil
 }
 
-// sellStatus refreshes on-chain status for a sell EXIT relayed.
+// recordWalletSell: POST /sell/submit {quoteId, signature} -> 202.
+func (s *Server) recordWalletSell(w http.ResponseWriter, r *http.Request, wallet string, req SellSubmitRequest) error {
+	if b, err := solana.DecodeBase58(req.Signature); err != nil || len(b) != 64 {
+		return badRequest("signature must be a base58 transaction signature")
+	}
+	ctx := r.Context()
+	if existing, err := s.store.Sell(ctx, req.Signature); err == nil {
+		if existing.Wallet != wallet {
+			return &APIError{Status: http.StatusConflict, Code: CodeTransactionRejected, Message: "this signature is already recorded"}
+		}
+		writeJSON(w, http.StatusAccepted, existing) // idempotent retry
+		return nil
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return err
+	}
+	q, ok := s.quotes.lookup(req.QuoteID, wallet)
+	if !ok {
+		return &APIError{Status: http.StatusGone, Code: CodeQuoteExpired,
+			Message: "unknown or expired quote; the transaction may still land, check it on an explorer"}
+	}
+	sell, err := s.store.CreateSell(ctx, domain.Sell{
+		Signature: req.Signature, Wallet: wallet, QuoteID: req.QuoteID, Source: "wallet", AlertID: q.alertID,
+		InputMint: q.quote.InputMint, OutputMint: q.quote.OutputMint,
+		InAmount: q.quote.InAmount, OutAmount: q.quote.OutAmount, Status: domain.SellSubmitted,
+	})
+	if err != nil {
+		return err
+	}
+	s.confirmInBackground(sell)
+	writeJSON(w, http.StatusAccepted, sell)
+	return nil
+}
+
+// sellStatus: GET /sell/{signature} -> {confirmed, slot, outUsdc, ...}.
+// Refreshes on-chain status for a sell recorded through EXIT.
 func (s *Server) sellStatus(w http.ResponseWriter, r *http.Request) error {
 	sig := r.PathValue("signature")
 	if b, err := solana.DecodeBase58(sig); err != nil || len(b) != 64 {
@@ -269,27 +391,8 @@ func (s *Server) sellStatus(w http.ResponseWriter, r *http.Request) error {
 			return notFound("no sell with this signature was submitted through EXIT") // do not reveal others' sells
 		}
 	}
-	if s.chain != nil && (sell.Status == domain.SellSubmitted || sell.Status == domain.SellConfirmed) {
-		st, err := s.chain.SignatureStatus(r.Context(), sig)
-		if err != nil {
-			s.log.Warn("signature status", "err", err) // serve last known status
-		} else if st.Found {
-			next := sell.Status
-			switch {
-			case st.Err != "":
-				next = domain.SellFailed
-			case strings.EqualFold(st.ConfirmationStatus, "finalized"):
-				next = domain.SellFinalized
-			case strings.EqualFold(st.ConfirmationStatus, "confirmed"):
-				next = domain.SellConfirmed
-			}
-			if next != sell.Status || st.Err != sell.Error {
-				if err := s.store.UpdateSellStatus(r.Context(), sig, next, st.Err); err != nil {
-					return err
-				}
-				sell.Status, sell.Error, sell.UpdatedAt = next, st.Err, s.now().UTC()
-			}
-		}
+	if sell, err = s.refreshSell(r.Context(), sell); err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, sell)
 	return nil
