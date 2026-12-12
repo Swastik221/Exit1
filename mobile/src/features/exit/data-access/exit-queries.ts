@@ -20,12 +20,23 @@ export function useBackendHealth() {
   })
 }
 
-export function useHoldings(wallet: string | null) {
+export function useHoldings(wallet: string | null, refetchMs?: number) {
   return useQuery({
     queryKey: exitKeys.holdings(wallet ?? ''),
     queryFn: ({ signal }) => exitApi.holdings(wallet!, signal),
     enabled: !!wallet,
+    refetchInterval: refetchMs,
     select: (res) => res.items,
+  })
+}
+
+/** Full holdings response (asOf, attribution, demo label); refetched every 60s. */
+export function useHoldingsResponse(wallet: string | null, refetchMs = 60_000) {
+  return useQuery({
+    queryKey: exitKeys.holdings(wallet ?? ''),
+    queryFn: ({ signal }) => exitApi.holdings(wallet!, signal),
+    enabled: !!wallet,
+    refetchInterval: refetchMs,
   })
 }
 
@@ -69,7 +80,8 @@ function useInvalidateWalletData(wallet: string) {
 export function useCreateWatch(wallet: string) {
   const invalidate = useInvalidateWalletData(wallet)
   return useMutation({
-    mutationFn: (mint: string) => exitApi.createWatch({ wallet, mint }),
+    mutationFn: (mint: string) =>
+      exitApi.createWatch({ pubkey: wallet, mint, rule: { type: 'liquidity_drop', dropPct: 25, windowMin: 60 } }),
     onSuccess: invalidate,
   })
 }

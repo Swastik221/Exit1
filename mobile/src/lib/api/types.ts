@@ -1,5 +1,5 @@
 // Wire contract for the EXIT backend. Mirrors backend/internal/domain and
-// backend/internal/httpapi — keep both sides in sync (see docs/api.md).
+// backend/internal/httpapi - keep both sides in sync (see docs/api.md).
 // Token amounts are base-unit integers encoded as strings (u64-safe).
 
 export type Platform = 'android' | 'ios'
@@ -86,11 +86,13 @@ export interface Device {
   updatedAt: string
 }
 
+/** POST /v1/device {pubkey, fcmToken} -> 204 (build spec contract). */
 export interface RegisterDeviceRequest {
   /** Optional with auth: the backend uses the session wallet. */
-  wallet?: string
-  pushToken: string
-  platform: Platform
+  pubkey?: string
+  /** The native FCM registration token (not an Expo push token). */
+  fcmToken: string
+  platform?: Platform
 }
 
 export interface UnregisterDeviceRequest {
@@ -106,14 +108,33 @@ export interface Watch {
   symbol?: string
   name?: string
   createdAt: string
+  rule?: WatchRule
+  /** No alert can fire before this (5 minutes after the watch was made). */
+  armedAt?: string
+}
+
+/** The one trigger that ships: index falls dropPct below its trailing max over windowMin. */
+export interface WatchRule {
+  type: 'liquidity_drop'
+  dropPct: number
+  windowMin: number
 }
 
 /** @deprecated Phase 1 name. */
 export type WatchedToken = Watch
 
+/** POST /v1/watch {pubkey, mint, rule} -> {watchId, ...} (build spec contract). */
 export interface CreateWatchRequest {
-  wallet: string
+  pubkey: string
   mint: string
+  rule?: WatchRule
+}
+
+/** Modelled cost (price impact + fee, percent) of selling 25%, 50% and all of a position. */
+export interface ExitCostPct {
+  at25: number
+  at50: number
+  atFull: number
 }
 
 export interface Holding {
@@ -125,11 +146,26 @@ export interface Holding {
   symbol?: string
   name?: string
   watchId?: number
+  watched: boolean
+  /** Position analytics; null when market data is unavailable. */
+  priceUsd: number | null
+  valueUsd: number | null
+  /** 0..100 = min(100, 100 x safeSizeUsd / valueUsd). Never the raw liquidity index. */
+  thickness: number | null
+  /** Largest sell that costs under 2%. */
+  safeSizeUsd: number | null
+  exitCostPct: ExitCostPct | null
+  /** The synthetic demo position. */
+  demo?: boolean
 }
 
 export interface HoldingsResponse {
   wallet: string
+  asOf: string
   items: Holding[]
+  attribution: string
+  /** Set while the demo position is shown: mandatory banner text. */
+  demoLabel?: string
 }
 
 // ---- tokens & alerts ----
@@ -140,10 +176,11 @@ export interface Alert {
   level: RiskLevel
   reason: string
   createdAt: string
-  /** "engine" (real data) or "demo" (simulated, reason starts with "[Demo] Simulated:"). */
+  watchId?: number
+  /** "engine" (real data) or "demo" (replayed data, reason starts with "[Demo]"). */
   source: 'engine' | 'demo' | string
   kind?: 'threshold_crossing' | 'sudden_withdrawal' | 'repeated_deterioration' | 'sustained_drain' | string
-  /** The measurements the alert was based on (withdrawal per window, liquidity, observedAt, …). */
+  /** The measurements the alert was based on (withdrawal per window, liquidity, observedAt, ...). */
   measurements?: Record<string, unknown>
   /** Market observation time the alert refers to. */
   observedAt?: string
@@ -177,6 +214,22 @@ export interface TokenDetail {
   demo: boolean
   /** M3 liquidity intelligence; null when the engine is not running. */
   intelligence: Intelligence | null
+  priceUsd: number | null
+  safeSizeUsd: number | null
+  /** Verdict evidence; each row names the CoinGecko field behind it. */
+  rows: VerdictRow[]
+  pools: { dex: string; address: string; reserveUsd: number }[]
+  attribution: string
+  demoLabel?: string
+}
+
+export interface VerdictRow {
+  key: string
+  label: string
+  value: string
+  severity: 'ok' | 'warn' | 'alarm' | 'unknown'
+  /** CoinGecko endpoint and attribute, shown as a caption. */
+  field: string
 }
 
 // ---- liquidity intelligence (M3, docs/intelligence.md) ----
@@ -274,12 +327,14 @@ export interface Intelligence {
 
 // ---- sell ----
 
+/** POST /v1/sell/quote {pubkey, mint, amountRaw} (build spec contract). */
 export interface SellQuoteRequest {
-  wallet: string
-  inputMint: string
-  amount: string
-  outputMint?: string
-  slippageBps?: number
+  pubkey: string
+  mint: string
+  /** Base units of the token to sell. */
+  amountRaw: string
+  /** The alert the user is acting on, recorded on the sell. */
+  alertId?: number
 }
 
 export interface SellQuote {
@@ -290,6 +345,8 @@ export interface SellQuote {
   outAmount: string
   minOutAmount: string
   slippageBps: number
+  /** Why the backend chose this tolerance (derived from the modelled exit cost). */
+  slippageReason?: string
   priceImpactPct: string
   routeLabels: string[]
   expiresAt: string
@@ -300,6 +357,17 @@ export interface SellQuote {
   assessment: QuoteAssessment | null
   /** The quote is an executable estimate, never a guaranteed price. */
   disclaimer: string
+  /** Expected USDC out in UI units; null when the output is not USDC. */
+  outUsdc: number | null
+  /** "Raydium > Orca" */
+  routeLabel: string
+  /**
+   * UNSIGNED versioned transaction built at tap time, fee payer = the wallet.
+   * Verified on-device, then signed AND sent by the wallet.
+   */
+  unsignedTxBase64: string
+  /** The transaction is dead after this block height. */
+  lastValidBlockHeight: number
 }
 
 export interface QuoteRoute {
@@ -340,31 +408,12 @@ export interface QuoteAssessment {
   pricesUnavailable: boolean
 }
 
-export interface SellTransactionRequest {
-  wallet: string
-  quoteId: string
-  /** Required (true) when the quote's assessment requires acknowledgement; set only after the user confirms. */
-  acknowledgeWarnings?: boolean
-}
-
-/** UNSIGNED transaction built by the backend; must be verified and signed on-device. */
-export interface UnsignedSellTransaction {
-  quoteId: string
-  wallet: string
-  transactionBase64: string
-  lastValidBlockHeight: number
-  /** M5: built from the REVIEWED quote — this is the reviewed minimum, enforced on-chain. */
-  minOutAmount: string
-  /** M5: fresh Jupiter estimate obtained just before building (re-validation). */
-  revalidatedOutAmount: string
-  revalidatedAt: string
-}
-
+/** POST /v1/sell/submit {quoteId, signature} -> 202: the wallet already sent it; this records it. */
 export interface SellSubmitRequest {
-  wallet: string
   quoteId: string
-  /** Wallet-signed transaction; must be byte-identical (message) to the one EXIT built. */
-  signedTransactionBase64: string
+  /** base58 signature returned by the wallet's signAndSendTransactions. */
+  signature: string
+  pubkey: string
 }
 
 export type SellStatus = 'submitted' | 'confirmed' | 'finalized' | 'failed'
@@ -381,18 +430,32 @@ export interface Sell {
   error?: string
   createdAt: string
   updatedAt: string
+  /** "wallet" (the wallet submitted) | "relay" (EXIT relayed). */
+  source: 'wallet' | 'relay' | string
+  alertId?: number
+  /** Landed without error. */
+  confirmed: boolean
+  slot?: number
+  soldTokens?: number
+  /** USDC that actually arrived, read from the confirmed transaction. */
+  outUsdc: number | null
+  repriceDueAt?: string
+  valueLaterUsd?: number
+  savedUsd?: number
 }
 
 // ---- demo ----
 
 export interface DemoStartResponse {
   mint: string
+  symbol: string
+  /** Mandatory disclosure, shown as a persistent banner. */
+  label: string
   watch: Watch
   pushMode: string
-  steps: { afterSeconds: number; level: RiskLevel }[]
+  steps: { afterSeconds: number; lpRemaining: number }[]
 }
 
 /** @deprecated Phase 1 names. */
 export type ExitQuote = SellQuote
 export type ExitQuoteRequest = SellQuoteRequest
-export type UnsignedExitTransaction = UnsignedSellTransaction
