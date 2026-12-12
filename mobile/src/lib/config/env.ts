@@ -1,5 +1,5 @@
 // Public, build-time configuration. Only EXPO_PUBLIC_* variables are inlined
-// into the bundle, and anything here ships inside the APK — never put secrets
+// into the bundle, and anything here ships inside the APK - never put secrets
 // (CoinGecko/Jupiter keys, RPC keys) in these variables. Those live on the
 // Go backend only.
 
