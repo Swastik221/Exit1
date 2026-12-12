@@ -3,3 +3,32 @@
 
 @import 'heroui-native/styles';
 @source '../node_modules/heroui-native/lib';
+
+/* EXIT ice palette (build spec): one light theme, exactly one alarm colour. */
+@layer theme {
+  :root {
+    @variant light {
+      --background: #f4f8fb;
+      --foreground: #0f2733;
+      --surface: #ffffff;
+      --surface-foreground: #0f2733;
+      --surface-secondary: #eef4f8;
+      --surface-tertiary: #d8e9f3;
+      --muted: #5c7b8a;
+      --accent: #0f2733;
+      --accent-foreground: #ffffff;
+      --border: #d8e9f3;
+      --separator: #d8e9f3;
+      --focus: #9cc4da;
+      --link: #0f2733;
+      --default: #e6f0f6;
+      --default-foreground: #0f2733;
+      --success: #2e7d6b;
+      --success-foreground: #ffffff;
+      --warning: #5c7b8a;
+      --warning-foreground: #ffffff;
+      --danger: #d9452b;
+      --danger-foreground: #ffffff;
+    }
+  }
+}
