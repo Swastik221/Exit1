@@ -32,15 +32,17 @@ type Message struct {
 	Mint    string
 	AlertID int64
 	Level   string
+	// Extra data keys (watchId, thicknessBefore, thicknessAfter, dropPct, demo).
+	Extra map[string]string
 }
 
 func (m Message) data() map[string]string {
-	return map[string]string{
-		"type":    m.Type,
-		"mint":    m.Mint,
-		"alertId": fmt.Sprint(m.AlertID),
-		"level":   m.Level,
+	d := map[string]string{}
+	for k, v := range m.Extra {
+		d[k] = v
 	}
+	d["type"], d["mint"], d["alertId"], d["level"] = m.Type, m.Mint, fmt.Sprint(m.AlertID), m.Level
+	return d
 }
 
 // ErrUnregistered means the device token is no longer valid and should be removed.
@@ -60,7 +62,7 @@ type LogNotifier struct{ Log *slog.Logger }
 func (n LogNotifier) Mode() string { return "simulated" }
 
 func (n LogNotifier) Send(_ context.Context, token string, m Message) error {
-	n.Log.Info("push SIMULATED (FCM not configured)", "token_suffix", suffix(token), "title", m.Title, "mint", m.Mint, "level", m.Level)
+	n.Log.Info("push SIMULATED (FCM not configured)", "token_suffix", suffix(token), "title", m.Title, "body", m.Body, "mint", m.Mint, "level", m.Level, "data", m.data())
 	return nil
 }
 
@@ -241,5 +243,5 @@ func suffix(token string) string {
 	if len(token) <= 6 {
 		return "***"
 	}
-	return "…" + token[len(token)-6:]
+	return "..." + token[len(token)-6:]
 }
