@@ -161,7 +161,7 @@ func (r *rig) alerts(mint string) []domain.Alert {
 	return a
 }
 
-// history polls steady pools at −60m, −15m, −5m (relative to t0).
+// history polls steady pools at -60m, -15m, -5m (relative to t0).
 func (r *rig) history(mint string, pools ...cp) {
 	r.src.set(mint, pools...)
 	for _, d := range []time.Duration{time.Hour, 15 * time.Minute, 5 * time.Minute} {
@@ -230,7 +230,7 @@ func TestPipelinePriceOnlyDeclineDoesNotAlert(t *testing.T) {
 	r.watch(mintA)
 	a := cp{addr: "POOL_A", x: 1_000_000, y: 1_000, tokenIsBase: true}
 	r.history(mintA, a)
-	r.src.set(mintA, swapSell(a, 0.3)) // price −41%, liquidity untouched
+	r.src.set(mintA, swapSell(a, 0.3)) // price -41%, liquidity untouched
 	r.pollAt(t0)
 
 	in := r.intel(mintA)
@@ -260,9 +260,9 @@ func TestPipelineCooldownAndRepeatedCrossings(t *testing.T) {
 	a := cp{addr: "POOL_A", x: 1_000_000, y: 1_000, tokenIsBase: true}
 	r.history(mintA, a)
 
-	r.src.set(mintA, removeLP(a, 0.88)) // −12% in 5m ⇒ elevated
+	r.src.set(mintA, removeLP(a, 0.88)) // -12% in 5m => elevated
 	r.pollAt(t0)
-	r.pollAt(t0.Add(time.Minute)) // still elevated vs 5m ago? (window anchored at −4m: steady) – no new alert either way
+	r.pollAt(t0.Add(time.Minute)) // still elevated vs 5m ago? (window anchored at -4m: steady) - no new alert either way
 	r.pollAt(t0.Add(2 * time.Minute))
 	if got := len(r.alerts(mintA)); got != 1 {
 		t.Fatalf("alerts = %d, want 1 (cooldown)", got)
