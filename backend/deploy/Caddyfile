@@ -1,0 +1,7 @@
+# Caddy in front of exitd: automatic TLS (Let's Encrypt), because Android
+# release builds refuse plain HTTP. Replace the hostname with your domain,
+# whose DNS A record points at this box. Install to /etc/caddy/Caddyfile.
+api.example.com {
+	encode gzip
+	reverse_proxy 127.0.0.1:8080
+}
