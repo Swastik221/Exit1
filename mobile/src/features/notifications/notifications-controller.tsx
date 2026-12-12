@@ -1,12 +1,13 @@
 import { useQueryClient } from '@tanstack/react-query'
 import * as Notifications from 'expo-notifications'
 import { useRootNavigationState, useRouter } from 'expo-router'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useApiWallet } from '@/features/auth/data-access/auth-provider'
 import { useBackendHealth } from '@/features/exit/data-access/exit-queries'
 import { apiPlatform } from '@/features/notifications/data-access/push-notifications'
 import {
+  pushStatusKey,
   registerPushToken,
   rememberRegisteredPushToken,
 } from '@/features/notifications/data-access/use-push-registration'
@@ -64,19 +65,26 @@ export function NotificationsController() {
     return () => sub.remove()
   }, [queryClient])
 
-  // Silent (no prompt) re-registration for the connected wallet, and on token rotation.
+  // On connect: ask for the notification permission (once per wallet per launch;
+  // Android shows the dialog only until the user answers), get the FCM token and
+  // POST /device. Re-register whenever FCM rotates the token.
+  const prompted = useRef<string | null>(null)
   useEffect(() => {
     if (!address) return
-    void registerPushToken(address, false).catch((e: unknown) => console.warn('[push] re-register', e))
+    const prompt = prompted.current !== address
+    prompted.current = address
+    void registerPushToken(address, prompt)
+      .then((result) => queryClient.setQueryData(pushStatusKey(address), result))
+      .catch((e: unknown) => console.warn('[push] register', e))
 
     const sub = Notifications.addPushTokenListener((token) => {
       void exitApi
-        .registerDevice({ wallet: address, pushToken: String(token.data), platform: apiPlatform })
+        .registerDevice({ pubkey: address, fcmToken: String(token.data), platform: apiPlatform })
         .then(() => rememberRegisteredPushToken(String(token.data)))
         .catch((e: unknown) => console.warn('[push] token refresh register', e))
     })
     return () => sub.remove()
-  }, [address])
+  }, [address, queryClient])
 
   return null
 }
