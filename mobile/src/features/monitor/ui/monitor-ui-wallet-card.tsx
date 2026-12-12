@@ -1,5 +1,6 @@
 import { Component, type ComponentType, type ReactNode, useEffect, useState } from 'react'
 import { Text, View } from 'react-native'
+import { useIsFocused } from 'expo-router'
 
 import { useApiWallet, useExitAuth } from '@/features/auth/data-access/auth-provider'
 import { useBackendHealth } from '@/features/exit/data-access/exit-queries'
@@ -51,6 +52,11 @@ class Fallback extends Component<{ fallback: ReactNode; children: ReactNode }, {
 /** Connect: Seeker Connect as the primary button, Mobile Wallet Adapter underneath for other devices. */
 function ConnectCard() {
   const wallet = useExitWallet()
+  // The native Seeker button is a Jetpack Compose view. Compose throws (and the
+  // error boundary cannot catch it) if React Native measures it while its screen
+  // is detached, e.g. Home rendering in the background after Disconnect on
+  // Settings. Mount it only while this screen is focused.
+  const focused = useIsFocused()
   const [SeekerButton, setSeekerButton] = useState<ComponentType<SeekerButtonProps> | null>(null)
   const connecting = wallet.status === 'connecting'
   const seekerUsable = wallet.seekerAvailability === 'certified' || wallet.seekerAvailability === 'other'
@@ -85,7 +91,7 @@ function ConnectCard() {
       {wallet.seekerAvailability === 'checking' ? (
         <Text style={type.muted}>Looking for a wallet on this device.</Text>
       ) : seekerUsable ? (
-        SeekerButton ? (
+        SeekerButton && focused ? (
           <Fallback fallback={plainSeeker}>
             <SeekerButton
               enabled={!connecting}
