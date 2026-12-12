@@ -46,10 +46,10 @@ Mapping and timeout behaviour are unit-tested in `wallet-errors.test.ts`.
 
 ## Signing rules
 
-- Private keys stay in the wallet. EXIT passes serialized bytes in and gets signed bytes back.
-- Nothing is signed automatically. The only path to `signTransaction` is the sell flow's `approve()`, called from the user's **Approve in wallet** tap. The wallet then shows its own confirmation screen.
-- Before signing, `verifyUnsignedExitTransaction` must pass (see `docs/api.md`). It has 17 unit tests covering valid, malicious and malformed transactions.
-- The backend independently rejects any submitted transaction whose message differs from the one it built, or whose signature does not verify.
+- Private keys stay in the wallet. EXIT passes serialized bytes in and gets a signature back: the sell uses `signAndSendTransactions` on both Seeker Connect and Mobile Wallet Adapter, so the wallet signs and broadcasts.
+- Nothing is signed automatically. The only path to the wallet is the sell flow's `approve()`, called from the user's **Get off the ice** tap. The wallet then shows its own confirmation screen.
+- Before the wallet sees anything, `verifyUnsignedExitTransaction` must pass (see `docs/api.md`). Its unit tests cover valid, malicious and malformed transactions.
+- The backend settles a sell only if the transaction's fee payer is the wallet that requested the quote, and reads the amounts from the chain, not from the app.
 
 ## Verification status
 

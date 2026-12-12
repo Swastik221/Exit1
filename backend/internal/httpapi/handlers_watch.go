@@ -10,9 +10,13 @@ import (
 )
 
 type RegisterDeviceRequest struct {
-	Wallet    string          `json:"wallet"`
-	PushToken string          `json:"pushToken"`
-	Platform  domain.Platform `json:"platform"`
+	// Build spec names: {pubkey, fcmToken}.
+	Pubkey   string `json:"pubkey,omitempty"`
+	FCMToken string `json:"fcmToken,omitempty"`
+	// Earlier names, still accepted.
+	Wallet    string          `json:"wallet,omitempty"`
+	PushToken string          `json:"pushToken,omitempty"`
+	Platform  domain.Platform `json:"platform,omitempty"` // default "android"
 }
 
 func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
@@ -20,22 +24,30 @@ func (s *Server) registerDevice(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	wallet, err := s.identity(r, req.Wallet)
+	claimed, err := pick("pubkey", req.Pubkey, req.Wallet)
 	if err != nil {
 		return err
 	}
-	req.Wallet = wallet
+	if req.PushToken, err = pick("fcmToken", req.FCMToken, req.PushToken); err != nil {
+		return err
+	}
+	wallet, err := s.identity(r, claimed)
+	if err != nil {
+		return err
+	}
 	if req.PushToken == "" || len(req.PushToken) > 4096 {
-		return badRequest("pushToken is required")
+		return badRequest("fcmToken is required")
+	}
+	if req.Platform == "" {
+		req.Platform = domain.PlatformAndroid
 	}
 	if req.Platform != domain.PlatformAndroid && req.Platform != domain.PlatformIOS {
 		return badRequest(`platform must be "android" or "ios"`)
 	}
-	d, err := s.store.UpsertDevice(r.Context(), req.Wallet, req.PushToken, req.Platform)
-	if err != nil {
+	if _, err := s.store.UpsertDevice(r.Context(), wallet, req.PushToken, req.Platform); err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, d)
+	w.WriteHeader(http.StatusNoContent)
 	return nil
 }
 
@@ -65,8 +77,10 @@ func (s *Server) unregisterDevice(w http.ResponseWriter, r *http.Request) error 
 }
 
 type CreateWatchRequest struct {
-	Wallet string `json:"wallet"`
-	Mint   string `json:"mint"`
+	Pubkey string            `json:"pubkey,omitempty"` // build spec name
+	Wallet string            `json:"wallet,omitempty"`
+	Mint   string            `json:"mint"`
+	Rule   *domain.WatchRule `json:"rule,omitempty"` // default: liquidity_drop 25% over 60 min
 }
 
 // createWatch is idempotent: 201 when created, 200 when it already existed.
@@ -75,7 +89,11 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) error {
 	if err := decodeJSON(r, &req); err != nil {
 		return err
 	}
-	wallet, err := s.identity(r, req.Wallet)
+	claimed, err := pick("pubkey", req.Pubkey, req.Wallet)
+	if err != nil {
+		return err
+	}
+	wallet, err := s.identity(r, claimed)
 	if err != nil {
 		return err
 	}
@@ -83,7 +101,14 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) error {
 	if err := domain.ValidateAddress(req.Mint); err != nil {
 		return badRequest("mint: " + err.Error())
 	}
-	watch, created, err := s.store.AddWatch(r.Context(), req.Wallet, req.Mint)
+	rule := domain.DefaultWatchRule()
+	if req.Rule != nil {
+		rule = *req.Rule
+		if err := rule.Validate(); err != nil {
+			return badRequest(err.Error())
+		}
+	}
+	watch, created, err := s.store.AddWatchRule(r.Context(), req.Wallet, req.Mint, rule)
 	if err != nil {
 		return err
 	}
@@ -91,8 +116,14 @@ func (s *Server) createWatch(w http.ResponseWriter, r *http.Request) error {
 	if created {
 		status = http.StatusCreated
 	}
-	writeJSON(w, status, watch)
+	writeJSON(w, status, WatchResponse{Watch: watch, WatchID: watch.ID})
 	return nil
+}
+
+// WatchResponse is the watch plus the build spec's {watchId}.
+type WatchResponse struct {
+	domain.Watch
+	WatchID int64 `json:"watchId"`
 }
 
 // deleteWatch requires ?wallet= to match the watch owner.

@@ -139,8 +139,18 @@ func TestRegisterDeviceValidation(t *testing.T) {
 		}
 	}
 	rec, out := h.do(t, "POST", "/v1/devices", map[string]any{"wallet": wallet, "pushToken": "tok", "platform": "android"})
-	if rec.Code != 200 || out["wallet"] != wallet {
+	if rec.Code != 204 {
 		t.Fatalf("register = %d %v", rec.Code, out)
+	}
+	// Build spec names; conflicting aliases are refused.
+	if rec, _ := h.do(t, "POST", "/v1/device", map[string]any{"pubkey": wallet, "fcmToken": "tok2"}); rec.Code != 204 {
+		t.Fatalf("spec register = %d", rec.Code)
+	}
+	if rec, _ := h.do(t, "POST", "/v1/device", map[string]any{"pubkey": wallet, "fcmToken": "a", "pushToken": "b"}); rec.Code != 400 {
+		t.Fatalf("conflicting token aliases = %d", rec.Code)
+	}
+	if devs, _ := h.store.DevicesForWallet(context.Background(), wallet); len(devs) != 2 {
+		t.Fatalf("devices = %v", devs)
 	}
 }
 
@@ -208,12 +218,12 @@ func TestExitQuoteAndUnsignedTransaction(t *testing.T) {
 func TestExitQuoteExpires(t *testing.T) {
 	h := newHarness(t)
 	_, q := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
-	h.now = h.now.Add(31 * time.Second)
+	h.now = h.now.Add(61 * time.Second)
 	if rec, _ := h.do(t, "POST", "/v1/exit/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]}); rec.Code != 410 {
 		t.Fatalf("expired quote should be 410, got %d", rec.Code)
 	}
-	if h.swap.buildCall != 0 {
-		t.Fatal("must not build a transaction for an expired quote")
+	if h.swap.buildCall != 1 { // the one built at quote (tap) time
+		t.Fatal("must not build another transaction for an expired quote")
 	}
 }
 
@@ -237,7 +247,7 @@ func TestExitQuoteValidationAndUpstream(t *testing.T) {
 
 func TestHighCostQuoteRequiresAcknowledgementAndNoRouteIs422(t *testing.T) {
 	h := newHarness(t)
-	// Fake quote: 1000 units ($1000 at $1, 0 decimals) → 42 SOL lamports-units valued ≈ $0 ⇒ ~100% cost.
+	// Fake quote: 1000 units ($1000 at $1, 0 decimals) → 42 SOL lamports-units valued ≈ $0 => ~100% cost.
 	h.swap.prices = map[string]jupiter.Price{mint: {USD: 1, Decimals: 0}, sol: {USD: 1, Decimals: 0}}
 	_, q := h.do(t, "POST", "/v1/exit/quote", map[string]any{"wallet": wallet, "inputMint": mint, "amount": "1000"})
 	a := q["assessment"].(map[string]any)
@@ -284,7 +294,7 @@ func TestTransactionIsRevalidatedAgainstAFreshQuote(t *testing.T) {
 				t.Fatalf("got %d %v", rec.Code, out)
 			}
 			if c.wantCode == 409 {
-				if errCode(out) != CodeQuoteChanged || h.swap.buildCall != 0 {
+				if errCode(out) != CodeQuoteChanged || h.swap.buildCall != 1 { // only the quote-time build
 					t.Fatalf("stale quote must not build a transaction: %v builds=%d", out, h.swap.buildCall)
 				}
 				// The stale quote is gone: retrying it cannot silently proceed.
@@ -308,7 +318,7 @@ func TestRevalidationNoRouteIsQuoteChanged(t *testing.T) {
 	if rec, out := h.do(t, "POST", "/v1/sell/transaction", map[string]any{"wallet": wallet, "quoteId": q["quoteId"]}); rec.Code != 409 || errCode(out) != CodeQuoteChanged {
 		t.Fatalf("no route at build: %d %v", rec.Code, out)
 	}
-	if h.swap.buildCall != 0 {
+	if h.swap.buildCall != 1 { // only the quote-time build
 		t.Fatal("no transaction may be built without a route")
 	}
 }

@@ -8,6 +8,7 @@ import {
 import type { SolanaClusterId } from '@wallet-ui/react-native-kit'
 
 import type { SyncCache } from '@/features/cluster/data-access/sync-cache'
+import { env } from '@/lib/config/env'
 
 export interface AppCluster {
   id: SolanaClusterId
@@ -35,9 +36,16 @@ interface StoredClusterState {
   clusters?: StoredCluster[]
 }
 
-const DEFAULT_CLUSTER_ID = 'solana:devnet' as SolanaClusterId
+// EXIT sells real positions, so it always runs on mainnet. Asking a wallet for
+// devnet makes Phantom refuse with "Incorrect mode" unless testnet mode is on.
+const DEFAULT_CLUSTER_ID = 'solana:mainnet' as SolanaClusterId
 
 export const DEFAULT_CLUSTERS = [
+  {
+    id: 'solana:mainnet' as SolanaClusterId,
+    label: 'Mainnet',
+    url: env.solanaRpcUrl,
+  },
   {
     id: 'solana:devnet' as SolanaClusterId,
     label: 'Devnet',
@@ -51,11 +59,6 @@ export const DEFAULT_CLUSTERS = [
   {
     id: 'solana:localnet' as SolanaClusterId,
     label: 'Localhost',
-    url: '',
-  },
-  {
-    id: 'solana:mainnet' as SolanaClusterId,
-    label: 'Mainnet',
     url: '',
   },
 ] as const satisfies readonly Omit<AppCluster, 'isEnabled'>[]
@@ -137,10 +140,12 @@ function normalizeState(value: unknown) {
     const storedCluster = stored.clusters?.find((item) => item.id === cluster.id)
     return createAppCluster({
       ...cluster,
-      url: storedCluster?.url ?? cluster.url,
+      // An empty URL saved by an older build must not disable the default.
+      url: storedCluster?.url?.trim() || cluster.url,
     })
   })
-  const fallbackCluster = findFallbackCluster(clusters, stored.clusterId)
+  // A devnet choice saved by an earlier build is ignored: EXIT is mainnet-only.
+  const fallbackCluster = findFallbackCluster(clusters, DEFAULT_CLUSTER_ID)
 
   return fallbackCluster ? { clusterId: fallbackCluster.id, clusters } : createDefaultState()
 }

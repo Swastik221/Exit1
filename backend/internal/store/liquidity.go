@@ -42,16 +42,26 @@ func (s *Store) InsertAlertRecord(ctx context.Context, in domain.AlertInput) (do
 		observed = in.ObservedAt.Unix()
 	}
 	now := s.now().UTC().Truncate(time.Second)
+	var watchID, wallet any
+	if in.WatchID > 0 {
+		watchID, wallet = in.WatchID, in.Wallet
+	}
 	res, err := s.db.ExecContext(ctx, `
-		INSERT INTO alerts (mint, level, reason, created_at, source, kind, measurements, observed_at)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-		in.Mint, in.Level, in.Reason, now.Unix(), in.Source, in.Kind, string(payload), observed)
+		INSERT INTO alerts (mint, level, reason, created_at, source, kind, measurements, observed_at, watch_id, wallet,
+		                    from_index, to_index, drop_pct)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		in.Mint, in.Level, in.Reason, now.Unix(), in.Source, in.Kind, string(payload), observed, watchID, wallet,
+		nullFloat(in.FromIndex), nullFloat(in.ToIndex), nullFloat(in.DropPct))
 	if err != nil {
 		return domain.Alert{}, err
 	}
 	id, _ := res.LastInsertId()
 	a := domain.Alert{ID: id, Mint: in.Mint, Level: in.Level, Reason: in.Reason, CreatedAt: now,
 		Source: in.Source, Kind: in.Kind, Measurements: payload}
+	if in.WatchID > 0 {
+		id := in.WatchID
+		a.WatchID = &id
+	}
 	if in.ObservedAt != nil {
 		t := in.ObservedAt.UTC().Truncate(time.Second)
 		a.ObservedAt = &t
@@ -59,7 +69,7 @@ func (s *Store) InsertAlertRecord(ctx context.Context, in domain.AlertInput) (do
 	return a, nil
 }
 
-const alertColumns = `a.id, a.mint, a.level, a.reason, a.created_at, a.source, a.kind, a.measurements, a.observed_at`
+const alertColumns = `a.id, a.mint, a.level, a.reason, a.created_at, a.source, a.kind, a.measurements, a.observed_at, a.watch_id`
 
 func scanAlerts(rows *sql.Rows) ([]domain.Alert, error) {
 	defer rows.Close()
@@ -68,9 +78,13 @@ func scanAlerts(rows *sql.Rows) ([]domain.Alert, error) {
 		var a domain.Alert
 		var created int64
 		var measurements string
-		var observed sql.NullInt64
-		if err := rows.Scan(&a.ID, &a.Mint, &a.Level, &a.Reason, &created, &a.Source, &a.Kind, &measurements, &observed); err != nil {
+		var observed, watchID sql.NullInt64
+		if err := rows.Scan(&a.ID, &a.Mint, &a.Level, &a.Reason, &created, &a.Source, &a.Kind, &measurements, &observed, &watchID); err != nil {
 			return nil, err
+		}
+		if watchID.Valid {
+			id := watchID.Int64
+			a.WatchID = &id
 		}
 		a.CreatedAt = time.Unix(created, 0).UTC()
 		if measurements != "" && measurements != "{}" {
@@ -92,7 +106,8 @@ func (s *Store) AlertsForWallet(ctx context.Context, wallet string, limit int) (
 	}
 	rows, err := s.db.QueryContext(ctx, `SELECT `+alertColumns+`
 		FROM alerts a JOIN watches w ON w.mint = a.mint
-		WHERE w.wallet = ? ORDER BY a.created_at DESC, a.id DESC LIMIT ?`, wallet, limit)
+		WHERE w.wallet = ? AND (a.wallet IS NULL OR a.wallet = w.wallet)
+		ORDER BY a.created_at DESC, a.id DESC LIMIT ?`, wallet, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -379,4 +394,32 @@ func ptr(p *float64) any {
 		return nil
 	}
 	return *p
+}
+
+func nullFloat(v *float64) any {
+	if v == nil {
+		return nil
+	}
+	return *v
+}
+
+// MarkAlertDelivered records the first time FCM accepted the alert for a device.
+func (s *Store) MarkAlertDelivered(ctx context.Context, alertID int64, at time.Time) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE alerts SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL`, at.Unix(), alertID)
+	return err
+}
+
+// MarkAlertTapped records the first time the alert's wallet opened it.
+// Returns ErrNotFound when the alert does not belong to that wallet.
+func (s *Store) MarkAlertTapped(ctx context.Context, alertID int64, wallet string, at time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE alerts SET tapped_at = COALESCE(tapped_at, ?)
+		WHERE id = ? AND (wallet = ? OR (wallet IS NULL AND mint IN (SELECT mint FROM watches WHERE wallet = ?)))`,
+		at.Unix(), alertID, wallet, wallet)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }

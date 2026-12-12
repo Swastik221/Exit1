@@ -1,0 +1,27 @@
+# systemd unit for the EXIT backend: one binary, one box (a t2.micro is plenty).
+# Install: see deploy/DEPLOY.md.
+[Unit]
+Description=EXIT backend (liquidity poller, triggers, quotes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=exit
+Group=exit
+WorkingDirectory=/opt/exit
+# Secrets live in /opt/exit/.env (mode 600) and nowhere else.
+ExecStart=/opt/exit/exitd
+Restart=always
+RestartSec=2
+# exitd listens on localhost only; Caddy terminates TLS in front of it.
+Environment=EXIT_HTTP_ADDR=127.0.0.1:8080
+Environment=EXIT_DB_PATH=/opt/exit/data/exit.db
+
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/opt/exit/data
+
+[Install]
+WantedBy=multi-user.target

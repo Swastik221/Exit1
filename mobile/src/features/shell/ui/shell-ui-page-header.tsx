@@ -37,10 +37,25 @@ export function ShellUiHeaderTitle({
   tintColor: string
   title: string
 }) {
+  // Brutalist wordmark: a solid ink square carrying the icon, then the title in heavy caps.
   return (
-    <View style={{ alignItems: 'center', flexDirection: 'row', gap: 8 }}>
-      <Ionicons color={tintColor} name={icon} size={22} />
-      <Text style={{ color: foregroundColor, fontSize: 20, fontWeight: '600' }}>{title}</Text>
+    <View style={{ alignItems: 'center', flexDirection: 'row', gap: 10 }}>
+      <View
+        style={{ alignItems: 'center', backgroundColor: tintColor, height: 28, justifyContent: 'center', width: 28 }}
+      >
+        <Ionicons color="#FFFFFF" name={icon} size={16} />
+      </View>
+      <Text
+        style={{
+          color: foregroundColor,
+          fontSize: 20,
+          fontWeight: '900',
+          letterSpacing: 2,
+          textTransform: 'uppercase',
+        }}
+      >
+        {title}
+      </Text>
     </View>
   )
 }

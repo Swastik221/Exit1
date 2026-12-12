@@ -1,10 +1,11 @@
-import { getTransactionDecoder, getTransactionEncoder } from '@solana/kit'
+import { getBase58Decoder, getTransactionDecoder, getTransactionEncoder } from '@solana/kit'
 import type { useMobileWallet } from '@wallet-ui/react-native-kit'
 
 import {
   seekerConnect,
   seekerDisconnect,
   seekerRestore,
+  seekerSignAndSendTransaction,
   seekerSignMessage,
   seekerSignTransaction,
 } from '@/features/exit-wallet/data-access/seeker-connect'
@@ -33,6 +34,12 @@ export interface WalletProviderPort {
   disconnect(): Promise<void>
   /** Ask the wallet to sign a serialized transaction. User approves in the wallet UI. */
   signTransaction(transaction: Uint8Array): Promise<Uint8Array>
+  /**
+   * Ask the wallet to sign AND submit a serialized transaction (MWA
+   * signAndSendTransactions). The wallet submits and retries; resolves to the
+   * base58 transaction signature.
+   */
+  signAndSendTransaction(transaction: Uint8Array, minContextSlot: number): Promise<string>
   /** Ask the wallet to sign an off-chain message (Sign-In With Solana). Returns the 64-byte signature. */
   signMessage(address: string, message: Uint8Array): Promise<Uint8Array>
 }
@@ -62,6 +69,10 @@ export const seekerConnectPort: WalletProviderPort = {
     }),
   disconnect: () => guard('disconnect', 10_000, seekerDisconnect),
   signTransaction: (tx) => guard('sign', SIGN_TIMEOUT_MS, () => seekerSignTransaction(tx)),
+  signAndSendTransaction: (tx, minContextSlot) =>
+    guard('sign', SIGN_TIMEOUT_MS, async () =>
+      signatureToBase58(await seekerSignAndSendTransaction(tx, minContextSlot)),
+    ),
   signMessage: (address, message) =>
     guard('sign', SIGN_TIMEOUT_MS, async () =>
       extractMessageSignature(message, await seekerSignMessage(address, message)),
@@ -82,9 +93,23 @@ export function createMwaPort(mwa: MobileWallet): WalletProviderPort {
         const signed = await mwa.signTransactions(getTransactionDecoder().decode(tx))
         return new Uint8Array(getTransactionEncoder().encode(signed))
       }),
+    signAndSendTransaction: (tx, minContextSlot) =>
+      guard('sign', SIGN_TIMEOUT_MS, async () =>
+        signatureToBase58(
+          await mwa.signAndSendTransactions(getTransactionDecoder().decode(tx), BigInt(minContextSlot)),
+        ),
+      ),
     signMessage: (_address, message) =>
       guard('sign', SIGN_TIMEOUT_MS, async () =>
         extractMessageSignature(message, new Uint8Array(await mwa.signMessages(message))),
       ),
   }
+}
+
+/** A 64-byte ed25519 transaction signature as the base58 string explorers use. */
+export function signatureToBase58(signature: Uint8Array): string {
+  if (signature.length !== 64) {
+    throw new Error(`Wallet returned a ${signature.length}-byte signature, expected 64`)
+  }
+  return getBase58Decoder().decode(signature)
 }

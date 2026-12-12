@@ -9,6 +9,7 @@ package monitor
 import (
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"math"
 	"sync"
@@ -31,6 +32,8 @@ type Store interface {
 	RecordIntelError(ctx context.Context, mint string, msg string) error
 	AlertState(ctx context.Context, mint string) (domain.AlertState, error)
 	SaveAlertState(ctx context.Context, st domain.AlertState) error
+	WatchStates(ctx context.Context, mint string) ([]domain.WatchState, error)
+	SaveWatchState(ctx context.Context, st domain.WatchState) error
 	PruneSnapshots(ctx context.Context, before time.Time) (int64, error)
 }
 
@@ -49,6 +52,19 @@ type Config struct {
 	Intel       intel.Config
 	Engine      alerting.EngineConfig
 	Skip        func(mint string) bool // tokens never polled (e.g. the synthetic demo token)
+	// DisableEngineAlerts: the token-wide risk engine still classifies (for the
+	// UI) but no longer raises alerts; the per-watch liquidity_drop rule is the
+	// only trigger (build spec: one trigger type). Off by default so earlier
+	// milestone tests keep exercising the engine.
+	DisableEngineAlerts bool
+	Rule                alerting.RuleConfig
+	// Position values a wallet's holding of mint in USD for the alert copy
+	// ("Your exit cost: 3% → 21%"). Optional.
+	Position func(ctx context.Context, wallet, mint string, priceUSD float64) (float64, bool)
+	// SlowEvery: tokens that are not thin are polled every SlowEvery rounds
+	// (two cadence tiers: watched-and-thin every Interval, others less often).
+	// 0 or 1 = every round.
+	SlowEvery int
 	// RequestBudgetPerMin: the market API budget. If watched tokens × polls/min
 	// exceed it, rounds will hit rate limits; the monitor logs a warning. 0 = unchecked.
 	RequestBudgetPerMin int
@@ -70,6 +86,9 @@ func (c *Config) defaults() {
 	if c.Engine.Cooldown == nil {
 		c.Engine = alerting.DefaultEngineConfig()
 	}
+	if c.Rule.Debounce == 0 {
+		c.Rule = alerting.DefaultRuleConfig()
+	}
 	if c.Skip == nil {
 		c.Skip = func(string) bool { return false }
 	}
@@ -89,6 +108,7 @@ type Monitor struct {
 	mu       sync.Mutex
 	inflight map[string]bool
 	stats    Stats
+	round    int64
 }
 
 // Stats are exposed for diagnostics.
@@ -172,8 +192,15 @@ func (m *Monitor) PollAll(ctx context.Context) RoundSummary {
 		wg  sync.WaitGroup
 		sem = make(chan struct{}, m.cfg.Concurrency)
 	)
+	m.mu.Lock()
+	m.round++
+	round := m.round
+	m.mu.Unlock()
 	for _, mint := range mints {
 		if m.cfg.Skip(mint) {
+			continue
+		}
+		if !m.dueThisRound(ctx, mint, round) {
 			continue
 		}
 		sum.Mints++
@@ -214,6 +241,19 @@ func (m *Monitor) PollAll(ctx context.Context) RoundSummary {
 			"skipped", sum.Skipped, "alerts", sum.Alerts, "took_ms", time.Since(start).Milliseconds())
 	}
 	return sum
+}
+
+// dueThisRound implements the two cadence tiers: thin tokens (ice below 40 or
+// unknown) every round, everything else every SlowEvery rounds.
+func (m *Monitor) dueThisRound(ctx context.Context, mint string, round int64) bool {
+	if m.cfg.SlowEvery <= 1 || round%int64(m.cfg.SlowEvery) == 1 {
+		return true
+	}
+	in, err := m.store.LatestIntel(ctx, mint)
+	if err != nil || in.IceThickness == nil {
+		return true
+	}
+	return *in.IceThickness < 40
 }
 
 // Refresh fetches, stores and evaluates one token now (used by the API for
@@ -367,6 +407,13 @@ func (m *Monitor) evaluate(ctx context.Context, mint, source string, excluded []
 		return in, false, err
 	}
 	decision, next := alerting.Decide(prev, in, at, m.cfg.Engine)
+	watchAlerts, werr := m.evaluateWatches(ctx, in, at)
+	if werr != nil {
+		m.log.Warn("watch evaluation", "mint", mint, "err", werr)
+	}
+	if m.cfg.DisableEngineAlerts {
+		return in, watchAlerts > 0, m.store.SaveAlertState(ctx, next)
+	}
 	if decision.Alert {
 		reason, src := decision.Reason, "engine"
 		if in.Demo {
@@ -417,3 +464,108 @@ func (m *Monitor) release(mint string) {
 	delete(m.inflight, mint)
 	m.mu.Unlock()
 }
+
+// evaluateWatches runs the liquidity_drop rule for every watch on the token
+// and raises an alert addressed to each watch whose rule fires.
+func (m *Monitor) evaluateWatches(ctx context.Context, in domain.Intelligence, at time.Time) (int, error) {
+	watches, err := m.store.WatchStates(ctx, in.Mint)
+	if err != nil || len(watches) == 0 {
+		return 0, err
+	}
+	if in.Freshness.Status != domain.Fresh {
+		return 0, nil // never judge stale data
+	}
+	maxWindow := 0
+	for _, w := range watches {
+		if w.Rule.WindowMin > maxWindow {
+			maxWindow = w.Rule.WindowMin
+		}
+	}
+	hist, err := m.store.PoolHistory(ctx, in.Mint, at.Add(-time.Duration(maxWindow)*time.Minute-time.Minute))
+	if err != nil {
+		return 0, err
+	}
+	series := alerting.IndexSeries(hist)
+	fired := 0
+	for _, w := range watches {
+		d, next := alerting.EvaluateDrop(w, series, at, m.cfg.Rule)
+		if d.Fire {
+			if err := m.raiseDrop(ctx, in, w, d, at); err != nil {
+				return fired, err // state not advanced: retried next poll
+			}
+			fired++
+		} else if d.Suppressed != "" && d.DropPct >= w.Rule.DropPct {
+			m.log.Info("watch alert suppressed", "watch_id", w.ID, "mint", in.Mint, "drop_pct", round1(d.DropPct), "why", d.Suppressed)
+		}
+		if err := m.store.SaveWatchState(ctx, next); err != nil {
+			return fired, err
+		}
+	}
+	return fired, nil
+}
+
+func (m *Monitor) raiseDrop(ctx context.Context, in domain.Intelligence, w domain.WatchState, d alerting.DropDecision, at time.Time) error {
+	symbol := w.Symbol
+	if symbol == "" {
+		symbol = in.Mint[:4]
+	}
+	f := float64(in.Exit.FeeBps) / 10_000
+	depthNow := in.Liquidity.TokenSideUSD
+	depthBefore := depthNow
+	if d.Current > 0 {
+		depthBefore = depthNow * d.TrailingMax / d.Current
+	}
+	data := map[string]string{
+		"watchId": fmt.Sprint(w.ID),
+		"dropPct": fmt.Sprintf("%.1f", d.DropPct),
+	}
+	if in.Demo {
+		data["demo"] = "1"
+	}
+	var costBefore, costAfter *float64
+	price := 0.0
+	if in.Liquidity.PriceUSD != nil {
+		price = *in.Liquidity.PriceUSD
+	}
+	if m.cfg.Position != nil && depthNow > 0 {
+		if value, ok := m.cfg.Position(ctx, w.Wallet, in.Mint, price); ok && value > 0 {
+			// Value before the drop: the same tokens at the price at the trailing max
+			// is unknown here; the position is valued now, which only understates.
+			b := intel.ExitCost(value, depthBefore, f).CostPct
+			a := intel.ExitCost(value, depthNow, f).CostPct
+			costBefore, costAfter = &b, &a
+			budget := m.cfg.Intel.MaxExitCostPct / 100
+			if sb := intel.SafeExitUSD(depthBefore, f, budget); sb != nil {
+				data["thicknessBefore"] = fmt.Sprintf("%.0f", alerting.Thickness(*sb, value))
+			}
+			if sa := intel.SafeExitUSD(depthNow, f, budget); sa != nil {
+				data["thicknessAfter"] = fmt.Sprintf("%.0f", alerting.Thickness(*sa, value))
+			} else {
+				data["thicknessAfter"] = "0"
+			}
+		}
+	}
+	src := "engine"
+	if in.Demo {
+		src = "demo"
+	}
+	reason := alerting.DropBody(d.DropPct, at.Sub(d.MaxAt), costBefore, costAfter)
+	if in.Demo {
+		reason = "[Demo] " + reason
+	}
+	measurements := alerting.Measurements(in, "liquidity_drop")
+	measurements["indexTrailingMax"], measurements["indexNow"], measurements["dropPct"] = d.TrailingMax, d.Current, d.DropPct
+	measurements["watchId"], measurements["rule"] = w.ID, w.Rule
+	observed := in.Freshness.LastObservedAt
+	_, err := m.alerter.RaiseWith(ctx, domain.AlertInput{
+		Mint: in.Mint, WatchID: w.ID, Wallet: w.Wallet, Level: d.Level, Reason: reason, Source: src, Kind: "liquidity_drop",
+		Title: alerting.DropTitle(symbol, in.Demo), PushData: data, Measurements: measurements, ObservedAt: observed,
+		FromIndex: &d.TrailingMax, ToIndex: &d.Current, DropPct: &d.DropPct,
+	})
+	if err == nil {
+		m.log.Info("watch alert", "watch_id", w.ID, "mint", in.Mint, "drop_pct", round1(d.DropPct), "level", d.Level, "source", src)
+	}
+	return err
+}
+
+func round1(v float64) float64 { return math.Round(v*10) / 10 }

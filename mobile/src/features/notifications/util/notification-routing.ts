@@ -1,14 +1,24 @@
 import { isAddress } from '@solana/kit'
 
 // Pure routing logic for notification payloads (unit-tested with node --test).
-// Payload contract (backend/internal/push.Message.data):
-//   { type: 'risk_alert', mint: <base58>, alertId: '<int>', level: 'low'|'elevated'|'high'|'critical' }
+// Payload contract (backend push data; FCM data values are strings):
+//   { type: 'risk_alert', mint, alertId, level, watchId?, thicknessBefore?, thicknessAfter?, dropPct?, demo? }
 
 export interface RiskAlertPayload {
   type: 'risk_alert'
   mint: string
   alertId: number | null
   level: string | null
+  /** Position thickness (0-100) before and after the drop, when the backend knew the position. */
+  thicknessBefore: number | null
+  thicknessAfter: number | null
+  dropPct: number | null
+}
+
+function num(v: unknown, min: number, max: number): number | null {
+  if (v === undefined || v === null || v === '') return null
+  const n = Number(v)
+  return Number.isFinite(n) && n >= min && n <= max ? n : null
 }
 
 /** Validate an untrusted notification data payload. Returns null if it is not a usable risk alert. */
@@ -24,19 +34,29 @@ export function parseRiskAlertPayload(data: unknown): RiskAlertPayload | null {
     mint,
     alertId: Number.isInteger(alertId) && alertId > 0 ? alertId : null,
     level: typeof d.level === 'string' ? d.level : null,
+    thicknessBefore: num(d.thicknessBefore, 0, 100),
+    thicknessAfter: num(d.thicknessAfter, 0, 100),
+    dropPct: num(d.dropPct, 0, 100),
   }
 }
 
-/** Expo Router destination for a notification, or null to stay where we are. */
-export function routeForNotificationData(
-  data: unknown,
-): { pathname: '/token/[mint]'; params: { mint: string; alertId?: string } } | null {
+export type TokenRoute = {
+  pathname: '/token/[mint]'
+  params: { mint: string; alertId?: string; from?: string }
+}
+
+/**
+ * Expo Router destination for a notification, or null to stay where we are.
+ * `from` carries the thickness before the drop, so the ice can visibly crack
+ * from there to the current value when the screen opens.
+ */
+export function routeForNotificationData(data: unknown): TokenRoute | null {
   const payload = parseRiskAlertPayload(data)
   if (!payload) return null
-  return {
-    pathname: '/token/[mint]',
-    params: payload.alertId ? { mint: payload.mint, alertId: String(payload.alertId) } : { mint: payload.mint },
-  }
+  const params: TokenRoute['params'] = { mint: payload.mint }
+  if (payload.alertId) params.alertId = String(payload.alertId)
+  if (payload.alertId && payload.thicknessBefore != null) params.from = String(payload.thicknessBefore)
+  return { pathname: '/token/[mint]', params }
 }
 
 /**

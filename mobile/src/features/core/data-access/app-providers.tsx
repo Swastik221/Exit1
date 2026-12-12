@@ -10,6 +10,7 @@ import { ClusterProvider, useAppCluster } from '@/features/cluster/data-access/c
 import { createClusterProps } from '@/features/cluster/data-access/create-cluster-props'
 import { ExitAuthProvider } from '@/features/auth/data-access/auth-provider'
 import { ExitWalletProvider } from '@/features/exit-wallet/data-access/exit-wallet-provider'
+import { ice } from '@/features/ice'
 import { configureNotificationHandling } from '@/features/notifications/data-access/push-notifications'
 import { NotificationsController } from '@/features/notifications/notifications-controller'
 import { ShellUiThemeStatusBar } from '@/features/shell/ui/shell-ui-theme-status-bar'
@@ -44,7 +45,7 @@ function AppWalletProviders({ children }: PropsWithChildren) {
       <ExitWalletProvider>
         <ExitAuthProvider>
           <NotificationsController />
-          <View className="flex-1 bg-white dark:bg-black">
+          <View style={{ backgroundColor: ice.background, flex: 1 }}>
             {children}
             <ShellUiThemeStatusBar />
           </View>

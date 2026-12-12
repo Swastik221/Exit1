@@ -18,7 +18,7 @@ app                                   backend                                  w
  │                                     consume nonce: single conditional UPDATE (used_at IS NULL AND unexpired AND same wallet)
  │                                     token = "exs_" + 256 random bits; store SHA-256(token) only
  │ ◀── {token, wallet, expiresAt}
- │ Authorization: Bearer exs_…  on wallet-scoped routes
+ │ Authorization: Bearer exs_...  on wallet-scoped routes
 ```
 
 The signed message binds the domain, wallet address, statement, audience URI, version, chain, nonce, issue time and expiry:
@@ -40,7 +40,7 @@ Expiration Time: 2026-12-10T02:51:46Z
 | Property | How it is enforced |
 |---|---|
 | Nonce unpredictable | 16 bytes from `crypto/rand` |
-| Single use | Conditional `UPDATE … WHERE used_at IS NULL`; tested with 20 concurrent verifies (exactly 1 succeeds) |
+| Single use | Conditional `UPDATE ... WHERE used_at IS NULL`; tested with 20 concurrent verifies (exactly 1 succeeds) |
 | Expiry | `EXIT_NONCE_TTL`, default 5 m; checked in the same conditional `UPDATE` |
 | Bound to the wallet | The nonce row stores the wallet; another wallet presenting it is rejected |
 | The message can't be altered | The server verifies against the message it stored. The request rejects unknown fields, so a client can't submit its own `message`. |
@@ -68,7 +68,7 @@ With authentication on (the default, and **mandatory in production**), the walle
 | `GET /healthz`, `/v1/auth/challenge`, `/v1/auth/verify` | Public (auth endpoints are rate-limited) |
 | Deprecated Phase 1 aliases | Same rules as the routes they alias |
 
-**Development mode:** `EXIT_AUTH_REQUIRED=false` restores M1–M3 behaviour, trusting client-supplied wallets. The server logs a warning, and **refuses to start** this way when `EXIT_ENV=production`. Production also refuses the placeholder `EXIT_AUTH_DOMAIN=example.com` and a non-https `EXIT_AUTH_URI`.
+**Development mode:** `EXIT_AUTH_REQUIRED=false` restores M1-M3 behaviour, trusting client-supplied wallets. The server logs a warning, and **refuses to start** this way when `EXIT_ENV=production`. Production also refuses the placeholder `EXIT_AUTH_DOMAIN=example.com` and a non-https `EXIT_AUTH_URI`.
 
 ## Transactions
 

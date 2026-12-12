@@ -1,4 +1,4 @@
-import { createSolanaRpc, getBase64Decoder } from '@solana/kit'
+import { createSolanaRpc } from '@solana/kit'
 import { useQuery } from '@tanstack/react-query'
 import { useCallback, useRef, useState } from 'react'
 
@@ -17,18 +17,20 @@ import { env } from '@/lib/config/env'
 const rpc = createSolanaRpc(env.solanaRpcUrl)
 
 /**
- * Sell state machine. The ONLY path to a wallet signature is approve(), which
- * the UI calls from an explicit user tap on the review screen. The wallet then
- * shows its own approval UI; nothing is ever signed automatically.
+ * Sell state machine (build spec flow). The backend returns the UNSIGNED
+ * transaction with the quote, built at tap time. The ONLY path to the wallet
+ * is approve(), called from an explicit user tap: the transaction is verified
+ * on-device, then the wallet signs AND sends it (signAndSendTransactions) and
+ * shows its own approval UI. The signature is then recorded with the backend,
+ * which confirms it and computes what arrived. Nothing is signed automatically.
  */
 export type SellStep =
   | { step: 'idle' }
   | { step: 'quoting' }
   | { step: 'review'; quote: SellQuote }
-  | { step: 'preparing'; quote: SellQuote } // build + verify
   | { step: 'awaiting_wallet'; quote: SellQuote } // wallet UI is open
-  | { step: 'submitting'; quote: SellQuote }
-  | { step: 'submitted'; quote: SellQuote; sell: Sell }
+  | { step: 'recording'; quote: SellQuote; signature: string }
+  | { step: 'sent'; quote: SellQuote; signature: string; sell: Sell | null } // sell=null: sent but not recorded
   | { step: 'error'; message: string; quote?: SellQuote; retryable: boolean }
 
 function describe(error: unknown): { message: string; retryable: boolean } {
@@ -41,9 +43,6 @@ function describe(error: unknown): { message: string; retryable: boolean } {
   if (error instanceof ApiError && error.code === 'no_route') {
     return { message: error.message, retryable: true }
   }
-  if (error instanceof ApiError && error.code === 'quote_changed') {
-    return { message: `The market moved: ${error.message}. Nothing was signed.`, retryable: true }
-  }
   if (error instanceof ApiError && (error.code === 'network_error' || error.code === 'timeout')) {
     return { message: `${error.message}. Nothing was signed; check your connection and start over.`, retryable: true }
   }
@@ -53,32 +52,61 @@ function describe(error: unknown): { message: string; retryable: boolean } {
   return { message: error instanceof Error ? error.message : 'Unexpected error', retryable: true }
 }
 
-export function useSellFlow(mint: string) {
+export function useSellFlow(mint: string, alertId?: number) {
   const wallet = useExitWallet()
   const [state, setState] = useState<SellStep>({ step: 'idle' })
   const busy = useRef(false)
-  // Wallet that requested the current quote (the backend binds quotes to it too).
+  // Wallet that requested the current quote (the backend binds quotes and their transactions to it).
   const quoteWallet = useRef<string | null>(null)
+  const lastAmount = useRef<string | null>(null)
+  const refreshing = useRef(false)
+
+  const fetchQuote = useCallback(
+    (address: string, amountRaw: string) =>
+      exitApi.sellQuote({ pubkey: address, mint, amountRaw, ...(alertId ? { alertId } : {}) }),
+    [alertId, mint],
+  )
 
   const getQuote = useCallback(
-    async (amount: string) => {
+    async (amountRaw: string) => {
       if (!wallet.address) return
+      lastAmount.current = amountRaw
       setState({ step: 'quoting' })
       try {
-        const quote = await exitApi.sellQuote({ wallet: wallet.address, inputMint: mint, amount })
+        const quote = await fetchQuote(wallet.address, amountRaw)
         quoteWallet.current = wallet.address
         setState({ step: 'review', quote })
       } catch (error) {
         setState({ step: 'error', ...describe(error) })
       }
     },
-    [mint, wallet.address],
+    [fetchQuote, wallet.address],
   )
 
   /**
-   * Called ONLY from the user's explicit "Approve in wallet" tap.
-   * acknowledgedWarnings is true only if the user also explicitly confirmed
-   * the quote's warnings (required by the backend for high-impact quotes).
+   * Silent refresh while the user is reading (a blockhash lives ~60-90s): the
+   * sheet stays on review and the new quote and transaction replace the old
+   * ones. A new quote starts unacknowledged (acknowledgement is per quote id).
+   * A failed refresh keeps the current quote; approve() refuses expired ones.
+   */
+  const refreshQuote = useCallback(async () => {
+    if (state.step !== 'review' || !wallet.address || !lastAmount.current || refreshing.current || busy.current) return
+    refreshing.current = true
+    try {
+      const quote = await fetchQuote(wallet.address, lastAmount.current)
+      quoteWallet.current = wallet.address
+      setState((s) => (s.step === 'review' ? { step: 'review', quote } : s))
+    } catch {
+      // keep the current quote
+    } finally {
+      refreshing.current = false
+    }
+  }, [fetchQuote, state.step, wallet.address])
+
+  /**
+   * Called ONLY from the user's explicit "Get off the ice" tap. When the
+   * quote's assessment requires acknowledgement, acknowledgedWarnings must be
+   * true (the user explicitly confirmed the warnings).
    */
   const approve = useCallback(
     async (acknowledgedWarnings = false) => {
@@ -93,34 +121,32 @@ export function useSellFlow(mint: string) {
         if (quoteWallet.current !== address) {
           throw new ApiError('forbidden', 'The connected wallet changed since this quote; get a new quote')
         }
-        setState({ step: 'preparing', quote })
-        const unsigned = await exitApi.sellTransaction({
-          wallet: address,
-          quoteId: quote.quoteId,
-          acknowledgeWarnings: acknowledgedWarnings || undefined,
-        })
-        // The transaction must enforce exactly the minimum the user reviewed.
-        if (unsigned.minOutAmount !== quote.minOutAmount || unsigned.quoteId !== quote.quoteId) {
-          throw new UnsafeTransactionError('malformed', 'Built transaction does not match the reviewed quote')
+        if (quote.assessment?.requiresAcknowledgement && !acknowledgedWarnings) {
+          throw new ApiError('acknowledgement_required', 'Confirm the warnings on this quote first')
         }
+        // Verify before handing anything to the wallet: fee payer is this wallet,
+        // no other signer, unsigned, not a durable nonce, and still valid.
         const currentBlockHeight = await rpc.getBlockHeight({ commitment: 'confirmed' }).send()
         const verified = verifyUnsignedExitTransaction({
-          transactionBase64: unsigned.transactionBase64,
+          transactionBase64: quote.unsignedTxBase64,
           wallet: address,
-          lastValidBlockHeight: BigInt(unsigned.lastValidBlockHeight),
+          lastValidBlockHeight: BigInt(quote.lastValidBlockHeight),
           currentBlockHeight,
         })
 
         setState({ step: 'awaiting_wallet', quote })
-        const signed = await wallet.signTransaction(verified.bytes)
+        // The wallet signs AND submits (and retries). minContextSlot: the slot
+        // Jupiter quoted at, so the wallet's RPC is not behind the route.
+        const signature = await wallet.signAndSendTransaction(verified.bytes, quote.contextSlot)
 
-        setState({ step: 'submitting', quote })
-        const sell = await exitApi.sellSubmit({
-          wallet: address,
-          quoteId: quote.quoteId,
-          signedTransactionBase64: getBase64Decoder().decode(signed),
-        })
-        setState({ step: 'submitted', quote, sell })
+        // From here the transaction is on its way: never report "nothing was signed".
+        setState({ step: 'recording', quote, signature })
+        try {
+          const sell = await exitApi.sellSubmit({ quoteId: quote.quoteId, signature, pubkey: address })
+          setState({ step: 'sent', quote, signature, sell })
+        } catch {
+          setState({ step: 'sent', quote, signature, sell: null })
+        }
       } catch (error) {
         setState({ step: 'error', quote, ...describe(error) })
       } finally {
@@ -132,18 +158,18 @@ export function useSellFlow(mint: string) {
 
   const reset = useCallback(() => setState({ step: 'idle' }), [])
 
-  return { state, getQuote, approve, reset }
+  return { state, getQuote, refreshQuote, approve, reset }
 }
 
-/** Polls a submitted sell until it is finalized or failed. */
+/** Polls a recorded sell until it settles (slot known) or fails. */
 export function useSellStatus(signature: string | null) {
   return useQuery({
     queryKey: exitKeys.sell(signature ?? ''),
     queryFn: ({ signal }) => exitApi.sellStatus(signature!, signal),
     enabled: !!signature,
     refetchInterval: (query) => {
-      const status = query.state.data?.status
-      return status === 'finalized' || status === 'failed' ? false : 2_000
+      const s = query.state.data
+      return s?.status === 'failed' || s?.slot != null ? false : 2_000
     },
   })
 }

@@ -14,7 +14,7 @@ export default function Layout() {
 }
 
 function AppTabs() {
-  const { backgroundColor, isDark, mutedColor, tintColor } = useTheme()
+  const { backgroundColor, mutedColor, tintColor } = useTheme()
 
   return (
     <Tabs
@@ -24,9 +24,19 @@ function AppTabs() {
         tabBarActiveTintColor: tintColor,
         tabBarHideOnKeyboard: true,
         tabBarInactiveTintColor: mutedColor,
+        tabBarActiveBackgroundColor: '#D8E9F3',
+        tabBarLabelStyle: {
+          fontFamily: 'monospace',
+          fontSize: 10,
+          fontWeight: '700',
+          letterSpacing: 1.2,
+          textTransform: 'uppercase',
+        },
         tabBarStyle: {
           backgroundColor,
-          borderTopColor: isDark ? '#1F2937' : '#E5E7EB',
+          borderTopColor: '#0F2733',
+          borderTopWidth: 2,
+          elevation: 0,
         },
       }}
     >
@@ -36,12 +46,13 @@ function AppTabs() {
           tabBarIcon: ({ color, focused, size }) => (
             <Ionicons color={color as string} name={focused ? 'pulse' : 'pulse-outline'} size={size} />
           ),
-          title: 'Monitor',
+          title: 'Home',
         }}
       />
       <Tabs.Screen
         name="(wallet)"
         options={{
+          href: null, // template screen, not part of EXIT's five screens
           tabBarIcon: ({ color, focused, size }) => (
             <Ionicons color={color as string} name={focused ? 'wallet' : 'wallet-outline'} size={size} />
           ),
@@ -51,6 +62,7 @@ function AppTabs() {
       <Tabs.Screen
         name="tools"
         options={{
+          href: null, // template screen, not part of EXIT's five screens
           tabBarIcon: ({ color, focused, size }) => (
             <Ionicons color={color as string} name={focused ? 'construct' : 'construct-outline'} size={size} />
           ),

@@ -14,7 +14,7 @@ func TestLoadDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.HTTPAddr != ":8080" || c.DefaultExitMint != MintWrappedSOL || c.DefaultSlippageBps != 300 {
+	if c.HTTPAddr != ":8080" || c.DefaultExitMint != MintUSDC || c.DefaultSlippageBps != 300 {
 		t.Fatalf("unexpected defaults: %+v", c)
 	}
 }
@@ -77,7 +77,7 @@ func TestEngineDefaultsAndValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if c.PollInterval != 60*time.Second || c.RiskCritical != [3]float64{35, 50, 65} || c.MarketMode() != "geckoterminal_public" || !c.MonitorEnabled {
+	if c.PollInterval != 20*time.Second || c.SnapshotRetention != 24*time.Hour || c.QuoteTTL != time.Minute || c.RiskCritical != [3]float64{35, 50, 65} || c.MarketMode() != "geckoterminal_public" || !c.MonitorEnabled {
 		t.Fatalf("engine defaults: %+v", c)
 	}
 	t.Setenv("EXIT_RISK_SIGNIFICANT", "5,30,40") // below elevated

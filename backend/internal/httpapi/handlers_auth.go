@@ -21,7 +21,7 @@ import (
 // verified session. A client-supplied wallet (path, query or body) is
 // optional, but if present it must match the session wallet (else 403).
 // Without an auth service (local development, EXIT_AUTH_REQUIRED=false) the
-// claimed wallet is trusted after validation, as in M1–M3.
+// claimed wallet is trusted after validation, as in M1-M3.
 func (s *Server) identity(r *http.Request, claimed string) (string, error) {
 	if s.auth == nil {
 		if err := domain.ValidateAddress(claimed); err != nil {

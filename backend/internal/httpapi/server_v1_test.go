@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -27,10 +28,12 @@ import (
 // ---- fakes -------------------------------------------------------------------
 
 type fakeChain struct {
+	mu       sync.Mutex // read by background sell confirmation
 	holdings []solana.TokenHolding
 	sent     []string
 	status   solana.SignatureStatus
 	sendErr  error
+	tx       solana.TxDetails
 }
 
 func (f *fakeChain) TokenHoldings(context.Context, string) ([]solana.TokenHolding, error) {
@@ -44,7 +47,21 @@ func (f *fakeChain) SendTransaction(_ context.Context, tx string) (string, error
 	return "", nil
 }
 func (f *fakeChain) SignatureStatus(context.Context, string) (solana.SignatureStatus, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
 	return f.status, nil
+}
+func (f *fakeChain) Transaction(context.Context, string) (solana.TxDetails, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.tx, nil
+}
+
+// set changes what the chain reports, safely against background confirmation.
+func (f *fakeChain) set(status solana.SignatureStatus, tx solana.TxDetails) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.status, f.tx = status, tx
 }
 
 // fakePools serves two pools for any mint (token is base in P1, quote in P2).
@@ -61,14 +78,17 @@ func (fakePools) TokenPools(_ context.Context, mint string) ([]coingecko.Pool, e
 }
 
 // signingSwap builds a real v0-shaped transaction with the user as fee payer.
-type signingSwap struct{ msg []byte }
+type signingSwap struct {
+	msg    []byte
+	prices map[string]jupiter.Price
+}
 
 func (s *signingSwap) Quote(_ context.Context, r jupiter.QuoteRequest) (jupiter.Quote, error) {
 	return jupiter.Quote{InputMint: r.InputMint, OutputMint: r.OutputMint, InAmount: r.Amount, OutAmount: "9",
 		OtherAmountThreshold: "8", SlippageBps: r.SlippageBps}, nil
 }
 func (s *signingSwap) Prices(context.Context, ...string) (map[string]jupiter.Price, error) {
-	return nil, nil // prices unavailable: assessment must degrade gracefully
+	return s.prices, nil // nil by default: assessment must degrade gracefully
 }
 
 func (s *signingSwap) BuildSwapTransaction(_ context.Context, _ jupiter.Quote, user string) (jupiter.SwapTransaction, error) {
@@ -118,15 +138,19 @@ func newV1(t *testing.T) *v1Harness {
 	clock := func() time.Time { return h.now }
 	engine := monitor.New(st, market.NewIngestor(fakePools{}, time.Nanosecond, clock),
 		&alerting.Service{Store: st, Notifier: h.notifier, Log: log},
-		monitor.Config{Skip: func(m string) bool { return m == DemoMint }}, log, clock)
+		monitor.Config{Skip: func(m string) bool { return m == DemoMint }, DisableEngineAlerts: true,
+			Position: func(_ context.Context, _, mint string, price float64) (float64, bool) {
+				return DemoPositionUSD(mint, price)
+			}}, log, clock)
 	h.srv = New(Options{
 		Store: st, Swap: h.swap, Chain: h.chain, Notifier: h.notifier,
 		Intel: engine, MarketMode: "test",
 		DefaultExitMint: sol, DefaultSlippageBps: 300,
-		DemoEnabled: true, DemoSteps: []DemoStep{
-			{LPRemaining: 0.85, Buys: 5, Sells: 40},  // −15% ⇒ elevated
-			{LPRemaining: 0.70, Buys: 2, Sells: 90},  // −30% ⇒ significant
-			{LPRemaining: 0.30, Buys: 0, Sells: 150}, // −70% ⇒ critical
+		ConfirmEvery: time.Millisecond,
+		DemoEnabled:  true, DemoSteps: []DemoStep{
+			{LPRemaining: 0.85, Buys: 5, Sells: 40},  // -15% => elevated
+			{LPRemaining: 0.70, Buys: 2, Sells: 90},  // -30% => significant
+			{LPRemaining: 0.30, Buys: 0, Sells: 150}, // -70% => critical
 		},
 		Logger: log,
 		Now:    clock,
@@ -138,7 +162,7 @@ func newV1(t *testing.T) *v1Harness {
 
 func TestV1DeviceAndHealthModes(t *testing.T) {
 	h := newV1(t)
-	if rec, out := h.do(t, "POST", "/v1/device", map[string]any{"wallet": h.wallet, "pushToken": "t", "platform": "android"}); rec.Code != 200 || out["wallet"] != h.wallet {
+	if rec, out := h.do(t, "POST", "/v1/device", map[string]any{"pubkey": h.wallet, "fcmToken": "t"}); rec.Code != 204 {
 		t.Fatalf("device = %d %v", rec.Code, out)
 	}
 	_, out := h.do(t, "GET", "/healthz", nil)
@@ -263,11 +287,12 @@ func TestV1SellSubmitAndStatus(t *testing.T) {
 		t.Fatalf("resubmit should be 410, got %d", rec.Code)
 	}
 
-	h.chain.status = solana.SignatureStatus{Found: true, ConfirmationStatus: "confirmed"}
+	h.srv.WaitForBackground() // background confirmation gave up: nothing on chain yet
+	h.chain.set(solana.SignatureStatus{Found: true, ConfirmationStatus: "confirmed"}, solana.TxDetails{})
 	if _, st := h.do(t, "GET", "/v1/sell/"+sig, nil); st["status"] != "confirmed" {
 		t.Fatalf("status = %v", st)
 	}
-	h.chain.status = solana.SignatureStatus{Found: true, ConfirmationStatus: "finalized"}
+	h.chain.set(solana.SignatureStatus{Found: true, ConfirmationStatus: "finalized"}, solana.TxDetails{})
 	if _, st := h.do(t, "GET", "/v1/sell/"+sig, nil); st["status"] != "finalized" {
 		t.Fatalf("status = %v", st)
 	}
@@ -333,11 +358,13 @@ func TestV1DemoStartRunsThroughEngineWithLabelledAlerts(t *testing.T) {
 		levels := []string{}
 		for _, m := range h.notifier.msgs {
 			levels = append(levels, m.Level)
-			if m.Mint != DemoMint || !strings.HasPrefix(m.Title, "[Demo]") {
+			if m.Mint != DemoMint || !strings.HasPrefix(m.Title, "[Demo] The ice is cracking under $") || m.Extra["watchId"] == "" || m.Extra["thicknessAfter"] == "" {
 				t.Fatalf("push not labelled: %+v", m)
 			}
 		}
-		if strings.Join(levels, ",") != "elevated,high,critical" {
+		// One trigger type: the watch's liquidity_drop rule fires once, on the
+		// second poll below the threshold (-30% then -70% => one critical alert).
+		if strings.Join(levels, ",") != "critical" {
 			t.Fatalf("run %d escalation = %v", run, levels)
 		}
 	}
@@ -352,7 +379,7 @@ func TestV1DemoStartRunsThroughEngineWithLabelledAlerts(t *testing.T) {
 	}
 	for _, a := range detail["alerts"].([]any) {
 		al := a.(map[string]any)
-		if !strings.HasPrefix(al["reason"].(string), "[Demo] Simulated:") || al["source"] != "demo" || al["measurements"] == nil {
+		if !strings.HasPrefix(al["reason"].(string), "[Demo] Liquidity down") || al["source"] != "demo" || al["measurements"] == nil {
 			t.Fatalf("demo alert not labelled or missing measurements: %v", al)
 		}
 	}

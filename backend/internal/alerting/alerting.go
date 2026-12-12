@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/domain"
 	"github.com/Swastik221/Exit/backend/internal/push"
@@ -15,10 +16,12 @@ import (
 type Store interface {
 	InsertAlertRecord(ctx context.Context, in domain.AlertInput) (domain.Alert, error)
 	DevicesForMint(ctx context.Context, mint string) ([]domain.Device, error)
+	DevicesForWallet(ctx context.Context, wallet string) ([]domain.Device, error)
 	DeleteDeviceByToken(ctx context.Context, pushToken string) error
 	ClaimDelivery(ctx context.Context, alertID, deviceID int64) (bool, error)
 	FinishDelivery(ctx context.Context, alertID, deviceID int64, status string, attempts int, errMsg string) error
 	Token(ctx context.Context, mint string) (domain.TokenMeta, error)
+	MarkAlertDelivered(ctx context.Context, alertID int64, at time.Time) error
 }
 
 type Service struct {
@@ -33,7 +36,7 @@ type Result struct {
 	Simulated  int
 	Failed     int
 	Pruned     int
-	Duplicates int // already delivered to that device (retry/restart) — skipped
+	Duplicates int // already delivered to that device (retry/restart) - skipped
 }
 
 // Raise stores a plain engine alert and notifies watchers.
@@ -52,17 +55,27 @@ func (s *Service) RaiseWith(ctx context.Context, in domain.AlertInput) (Result, 
 	}
 	res := Result{Alert: alert}
 
-	devices, err := s.Store.DevicesForMint(ctx, mint)
+	var devices []domain.Device
+	if in.Wallet != "" {
+		devices, err = s.Store.DevicesForWallet(ctx, in.Wallet)
+	} else {
+		devices, err = s.Store.DevicesForMint(ctx, mint)
+	}
 	if err != nil {
 		return res, fmt.Errorf("alert %d stored but device lookup failed: %w", alert.ID, err)
 	}
 	tok, _ := s.Store.Token(ctx, mint)
 	name := tok.Symbol
 	if name == "" {
-		name = mint[:4] + "…" + mint[len(mint)-4:]
+		name = mint[:4] + "..." + mint[len(mint)-4:]
+	}
+	t := in.Title
+	if t == "" {
+		t = title(in.Source, level, name)
 	}
 	msg := push.Message{
-		Title:   title(in.Source, level, name),
+		Extra:   in.PushData,
+		Title:   t,
 		Body:    reason,
 		Type:    "risk_alert",
 		Mint:    mint,
@@ -87,6 +100,11 @@ func (s *Service) RaiseWith(ctx context.Context, in domain.AlertInput) (Result, 
 			res.Simulated++
 		case err == nil:
 			res.Delivered++
+			if res.Delivered == 1 {
+				if err := s.Store.MarkAlertDelivered(ctx, alert.ID, time.Now()); err != nil {
+					s.Log.Warn("mark delivered", "alert_id", alert.ID, "err", err)
+				}
+			}
 		case errors.Is(err, push.ErrUnregistered):
 			status = "pruned"
 			res.Pruned++

@@ -81,7 +81,7 @@ func TestStableMultiPoolAggregationIsNormal(t *testing.T) {
 func TestPriceOnlyDeclineIsNotLiquidityRemoval(t *testing.T) {
 	x, y := 1_000_000.0, 1_000.0
 	k := x * y
-	x2 := x * 1.25 // heavy selling: price −36%, no LP removed
+	x2 := x * 1.25 // heavy selling: price -36%, no LP removed
 	hist := []Point{cpmm("A", ago(time.Hour), x, y), cpmm("A", ago(15*time.Minute), x2, k/x2),
 		cpmm("A", ago(5*time.Minute), x2, k/x2), cpmm("A", now, x2, k/x2)}
 	in := compute(hist)
@@ -110,9 +110,9 @@ func TestLiquidityWithdrawalLevels(t *testing.T) {
 		level   domain.RiskLevel
 	}{
 		{"small", 0.97, 0.98, domain.StatusNormal, ""},
-		{"elevated", 0.95, 0.88, domain.StatusElevated, domain.RiskElevated},  // 5m −12%
-		{"significant", 1.0, 0.75, domain.StatusSignificant, domain.RiskHigh}, // 5m −25%
-		{"critical", 1.0, 0.55, domain.StatusCritical, domain.RiskCritical},   // 5m −45%
+		{"elevated", 0.95, 0.88, domain.StatusElevated, domain.RiskElevated},  // 5m -12%
+		{"significant", 1.0, 0.75, domain.StatusSignificant, domain.RiskHigh}, // 5m -25%
+		{"critical", 1.0, 0.55, domain.StatusCritical, domain.RiskCritical},   // 5m -45%
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -133,7 +133,7 @@ func TestLiquidityWithdrawalLevels(t *testing.T) {
 }
 
 func TestWithdrawalIsValueWeightedAcrossPools(t *testing.T) {
-	// Pool A ($120k) loses 50% of LP; pool B ($60k) unchanged ⇒ 1/3 withdrawn overall.
+	// Pool A ($120k) loses 50% of LP; pool B ($60k) unchanged => 1/3 withdrawn overall.
 	hist := []Point{
 		cpmm("A", ago(5*time.Minute), 1_000_000, 1_000), cpmm("A", now, 500_000, 500),
 		cpmm("B", ago(5*time.Minute), 500_000, 500), cpmm("B", now, 500_000, 500),
@@ -216,7 +216,7 @@ func TestAbnormalWithdrawal(t *testing.T) {
 	for i := range baseline {
 		baseline[i] = []float64{0.2, -0.3, 0.5, 0.1}[i%4] // calm history
 	}
-	hist := []Point{cpmm("A", ago(5*time.Minute), 1_000_000, 1_000), cpmm("A", now, 930_000, 930)} // −7%
+	hist := []Point{cpmm("A", ago(5*time.Minute), 1_000_000, 1_000), cpmm("A", now, 930_000, 930)} // -7%
 	in := Compute(Input{Mint: "TOKEN", Now: now, History: hist, Withdrawal5mBaseline: baseline}, DefaultConfig())
 	if !in.Abnormal.Abnormal || in.Classification.Status != domain.StatusElevated || !containsSignal(in, "abnormal_withdrawal_5m") {
 		t.Fatalf("7%% on a calm token should be abnormal & elevated: %+v %+v", in.Abnormal, in.Classification)
@@ -354,7 +354,7 @@ func TestExplicitlyDrainedPoolIsRealWithdrawal(t *testing.T) {
 }
 
 func TestPriceOnlyCrashWithThinHistoryStaysNormalAndHonest(t *testing.T) {
-	// Only a 5m window; price −50% from swaps, no LP change. Must not be called a withdrawal.
+	// Only a 5m window; price -50% from swaps, no LP change. Must not be called a withdrawal.
 	x, y := 1_000_000.0, 1_000.0
 	x2 := x * 1.414
 	in := compute([]Point{cpmm("A", ago(5*time.Minute), x, y), cpmm("A", now, x2, x*y/x2)})
@@ -362,6 +362,6 @@ func TestPriceOnlyCrashWithThinHistoryStaysNormalAndHonest(t *testing.T) {
 		t.Fatalf("price crash: %s %+v", in.PriceVsLiquidity, in.Classification)
 	}
 	if in.DataQuality.Confidence != "medium" {
-		t.Fatalf("one window ⇒ medium confidence: %+v", in.DataQuality)
+		t.Fatalf("one window => medium confidence: %+v", in.DataQuality)
 	}
 }

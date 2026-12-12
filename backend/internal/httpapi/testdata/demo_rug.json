@@ -1,0 +1,194 @@
+{
+  "token": {
+    "mint": "DSKrnoSUzeLVTDAQN34pGzHfDc1fy9ceDJKSmVfWRmHP",
+    "symbol": "Patchup",
+    "name": "Dr. Patchup"
+  },
+  "pool": {
+    "address": "7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN",
+    "dex": "pumpswap",
+    "quoteMint": "So11111111111111111111111111111111111111112",
+    "quoteSymbol": "SOL"
+  },
+  "event": {
+    "date": "2026-12-10",
+    "description": "At 00:37:28 UTC the pool creator wallet AxysXfFm7xHPPK1DiBZPppfcfC9RodeZ3ceTYUyenYPC burned all of its LP tokens and withdrew ~100% of pool liquidity (1,224.39 SOL + 774.6M Patchup, about $152k) in one Withdraw transaction.",
+    "removalTxSignature": "u5ED7rzc4wgRGhfFt41z8qRxSEFWuK1JRYBszTknqC21geah8ZeWaN5r1pGD8Ai5cBwZA8ajFnyuaRE6G8iFUHx"
+  },
+  "sources": [
+    "https://api.geckoterminal.com/api/v2/networks/solana/dexes/pumpswap/pools?page=1&sort=h24_volume_usd_desc (candidate discovery)",
+    "https://api.geckoterminal.com/api/v2/networks/solana/pools/7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN",
+    "https://api.geckoterminal.com/api/v2/networks/solana/tokens/DSKrnoSUzeLVTDAQN34pGzHfDc1fy9ceDJKSmVfWRmHP",
+    "https://api.geckoterminal.com/api/v2/networks/solana/pools/7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN/ohlcv/minute?aggregate=1&before_timestamp=1796863260&limit=120&currency=usd",
+    "https://api.geckoterminal.com/api/v2/networks/solana/pools/7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN/ohlcv/minute?aggregate=15&limit=200&currency=usd",
+    "https://api.geckoterminal.com/api/v2/networks/solana/pools/7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN/trades",
+    "https://api.geckoterminal.com/api/v2/networks/solana/pools/58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2/ohlcv/minute?aggregate=1&before_timestamp=1796864700&limit=240&currency=usd (SOL/USDC reference price)",
+    "https://api.mainnet-beta.solana.com getAccountInfo 7E8DcFd8CM5k6ranKahaGg7jiGVTDBMxiCWeK4Z46hBN (PumpSwap pool: base WSOL vault 5EFgyBC9i11i7oXj7D2SNbRd4b15opSto3fxbrWi7ENT, Patchup vault 4odMEdaKq2NRHoGGbqbzQpgCNJ65zpk7z9AKaiFcsVXR, creator AxysXfFm7xHPPK1DiBZPppfcfC9RodeZ3ceTYUyenYPC)",
+    "https://api.mainnet-beta.solana.com getSignaturesForAddress 4odMEdaKq2NRHoGGbqbzQpgCNJ65zpk7z9AKaiFcsVXR (6000 sigs, 23:00Z to 00:37:29Z); also on the pool and WSOL vault (newest = 00:37:29Z)",
+    "https://api.mainnet-beta.solana.com getTransaction (jsonParsed) for each point's vault-state tx and the removal tx u5ED7rzc4wgRGhfFt41z8qRxSEFWuK1JRYBszTknqC21geah8ZeWaN5r1pGD8Ai5cBwZA8ajFnyuaRE6G8iFUHx (pre/post token balances of both vaults)"
+  ],
+  "points": [
+    {
+      "t": 1796857620,
+      "priceUsd": 8.42062e-05,
+      "reserveUsd": 131742.0,
+      "quotePriceUsd": 62.1731,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1056.957276444 SOL, 784119680.808098 Patchup) from postTokenBalances of tx 5r4c8aY4HhFDTAXuujSp7tWZZSQX8rMuLLJ5hXcYzqYpyVmwH4RNARJZQT6v73ea4mzbt5c2AQveL14BgGp8dwyD; priceUsd = real GeckoTerminal 1m close (candle starting 23:06:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:06:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796858220,
+      "priceUsd": 8.82661e-05,
+      "reserveUsd": 135858.0,
+      "quotePriceUsd": 62.1113,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1089.699987419 SOL, 772379887.836039 Patchup) from postTokenBalances of tx 5J67inPKdgcS1T3FVVP8eUbTn1ZKreoYnfkRJvmhtgzyDuTfhcVU5TfnQSbA9Yy1QrqNuf7DxVtbwKwZgfaPmRWy; priceUsd = real GeckoTerminal 1m close (candle starting 23:16:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:16:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796858820,
+      "priceUsd": 8.93186e-05,
+      "reserveUsd": 137970.0,
+      "quotePriceUsd": 62.2928,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1106.379298068 SOL, 773080591.60636 Patchup) from postTokenBalances of tx JpVm9VontJmedxkXsiidQqteyeFsA9iuWkx3kDQDuhMzxvKerCYw3LJUKpcyPfrmnspzXm5nPDnQiR7bkSVJLt7; priceUsd = real GeckoTerminal 1m close (candle starting 23:26:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:26:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796859420,
+      "priceUsd": 9.44812e-05,
+      "reserveUsd": 142759.0,
+      "quotePriceUsd": 62.1183,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1146.174810812 SOL, 757404304.325535 Patchup) from postTokenBalances of tx 3rDN5Te9CtqJSvbGF2ECKLeexyKku9PMJAQm4DpZQzUiBCXjL46CNDG3XfYLTNk2JAoaKyZT8K1Brjy5BegFzr8a; priceUsd = real GeckoTerminal 1m close (candle starting 23:36:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:36:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796860020,
+      "priceUsd": 9.33958e-05,
+      "reserveUsd": 143321.0,
+      "quotePriceUsd": 62.3286,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1146.123886118 SOL, 769677873.704208 Patchup) from postTokenBalances of tx 5N8CWHmQfHm66zucfUUPa7JrM7QHGp61vuF93p73YgCJgkQk75y23irmRjGPx63oZEdpLrQjJr3VYfNbGX7Cb1Z3; priceUsd = real GeckoTerminal 1m close (candle starting 23:46:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:46:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796860620,
+      "priceUsd": 9.86651e-05,
+      "reserveUsd": 148778.0,
+      "quotePriceUsd": 62.6118,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1186.919555099 SOL, 754705986.079424 Patchup) from postTokenBalances of tx 2UrX8L6TTeR4fiaymNACwrWmtwQiSfej5bQVqVkVvYfQCvyDmfEcXNiNcNuwfcRcbVsk9n4V6oFMp2Hp8WMQKura; priceUsd = real GeckoTerminal 1m close (candle starting 23:56:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 23:56:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796861220,
+      "priceUsd": 9.70688e-05,
+      "reserveUsd": 148292.0,
+      "quotePriceUsd": 62.2978,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1186.923365542 SOL, 765943605.765374 Patchup) from postTokenBalances of tx 2KwHuCxNiYU5h3ZWBRwBumZ1G6U1t1nHFSdLpmypXpW3XXLGejteY7vX7bU8WWhXhzmJaJ7XQmYoyrZER3DJdD8N; priceUsd = real GeckoTerminal 1m close (candle starting 00:06:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:06:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796861820,
+      "priceUsd": 9.74915e-05,
+      "reserveUsd": 149544.0,
+      "quotePriceUsd": 62.1777,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1198.485431193 SOL, 769552118.852928 Patchup) from postTokenBalances of tx 5Nq1iq5df76v4YPaEC7n4EtH62WA6m9iaM8fDYK5nYjy34rGcWS8zmm4ppAyNtUUhXLKpwwhneonJjRwSKfnXqXy; priceUsd = real GeckoTerminal 1m close (candle starting 00:16:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:16:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796862420,
+      "priceUsd": 9.83038e-05,
+      "reserveUsd": 150997.0,
+      "quotePriceUsd": 62.0731,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1214.516742035 SOL, 769132874.42317 Patchup) from postTokenBalances of tx cXDVmG8hEBXW6e7VpsPdTJrWKffkftFu4u7FrtFZgpE4yN8BYYsWaDrxXNaBU9mhMHkAxu4vwEb7WSFGSryZLVg; priceUsd = real GeckoTerminal 1m close (candle starting 00:26:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:26:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796862720,
+      "priceUsd": 0.000102329,
+      "reserveUsd": 154458.0,
+      "quotePriceUsd": 61.9433,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1245.227855196 SOL, 755642475.021081 Patchup) from postTokenBalances of tx hsThLExn9mZSqcQaXmzSaSUMdQux4uGup8W69p4F2LJBv8vJxoin4gTWcP3xjbkRtBB6qYBvyTWrjyRWy9BtCsP; priceUsd = real GeckoTerminal 1m close (candle starting 00:31:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:31:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796862900,
+      "priceUsd": 0.000102099,
+      "reserveUsd": 154558.0,
+      "quotePriceUsd": 61.8739,
+      "buys": null,
+      "sells": null,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1246.197579516 SOL, 758580181.189005 Patchup) from postTokenBalances of tx nJxRqkpkbNjia4ujJ4huVWNMm2VWSVjBFYqErXYPrAcsXA2jmSCfsdaJURK8PS51isRTNLKvu1fieCQEkneEVFx; priceUsd = real GeckoTerminal 1m close (candle starting 00:34:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:34:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells null: per-interval counts not available for this window"
+    },
+    {
+      "t": 1796863020,
+      "priceUsd": 9.72232e-05,
+      "reserveUsd": 151095.0,
+      "quotePriceUsd": 61.9267,
+      "buys": 100,
+      "sells": 100,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1218.223522198 SOL, 778156739.003739 Patchup) from postTokenBalances of tx 3xbZx1ycCBcbLHQJexH91vpiTaypQ4vRdXgg5VDdpTpAxrtq3znDmVgoYVArtPgdFgWP7awnV4dyFeR3TfecXBcn; priceUsd = real GeckoTerminal 1m close (candle starting 00:36:00Z); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:36:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = GeckoTerminal /trades records in the interval since the previous point"
+    },
+    {
+      "t": 1796863045,
+      "priceUsd": 9.85668e-05,
+      "reserveUsd": 152177.0,
+      "quotePriceUsd": 61.9281,
+      "buys": 17,
+      "sells": 17,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1224.390434456 SOL, 774626408.429042 Patchup) from postTokenBalances of tx i8sao7pNTJmWcY3gMra8qRci4GrGb6NdzkDurqa5GEv6n3V73ZX4upHKnApEHEWs3fHLxMHdo2QSb6tDWJeLSV9; priceUsd = real GeckoTerminal trade price of the last pre-removal swap (this tx); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:37:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = GeckoTerminal /trades records in the interval since the previous point"
+    },
+    {
+      "t": 1796863048,
+      "priceUsd": 1.9857e-09,
+      "reserveUsd": 9.90849e-07,
+      "quotePriceUsd": 61.9281,
+      "buys": 0,
+      "sells": 0,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (8e-09 SOL, 249.496254 Patchup) from postTokenBalances of tx u5ED7rzc4wgRGhfFt41z8qRxSEFWuK1JRYBszTknqC21geah8ZeWaN5r1pGD8Ai5cBwZA8ajFnyuaRE6G8iFUHx; priceUsd derived = pool spot price solVault/tokenVault*quotePriceUsd right after the removal tx (no trade at this instant); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:37:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = 0: the only tx between previous point and here is the Withdraw (RPC signature list)"
+    },
+    {
+      "t": 1796863049,
+      "priceUsd": 2.27124e-09,
+      "reserveUsd": 1.51104e-05,
+      "quotePriceUsd": 61.9281,
+      "buys": 1,
+      "sells": 2,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1.22e-07 SOL, 3326.47173 Patchup) from postTokenBalances of tx o7hRQAe6WCSsBXeDzttsykfW7nnGxgdgK4iLATzhRRUaLbKvQ4NJn6xH174B3kUJRrcaGANxMcG4N259jVsztkV; priceUsd derived = pool spot price solVault/tokenVault*quotePriceUsd (GeckoTerminal's last trade price 4.03e-7 is an execution average on dust reserves); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:37:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells counted from the 3 post-removal swap txs on-chain (1 buy, 2 sells of Patchup)"
+    },
+    {
+      "t": 1796863500,
+      "priceUsd": 2.27066e-09,
+      "reserveUsd": 1.51065e-05,
+      "quotePriceUsd": 61.9121,
+      "buys": 0,
+      "sells": 0,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1.22e-07 SOL, 3326.47173 Patchup) from postTokenBalances of tx o7hRQAe6WCSsBXeDzttsykfW7nnGxgdgK4iLATzhRRUaLbKvQ4NJn6xH174B3kUJRrcaGANxMcG4N259jVsztkV; priceUsd derived = pool spot price solVault/tokenVault*quotePriceUsd (GeckoTerminal's last trade price 4.03e-7 is an execution average on dust reserves); vault balances unchanged since 00:37:29Z (getSignaturesForAddress shows no later tx on pool or vaults); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:44:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = 0: no tx touched the pool after 00:37:29Z (RPC signature list)"
+    },
+    {
+      "t": 1796864100,
+      "priceUsd": 2.25371e-09,
+      "reserveUsd": 1.49938e-05,
+      "quotePriceUsd": 61.45,
+      "buys": 0,
+      "sells": 0,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1.22e-07 SOL, 3326.47173 Patchup) from postTokenBalances of tx o7hRQAe6WCSsBXeDzttsykfW7nnGxgdgK4iLATzhRRUaLbKvQ4NJn6xH174B3kUJRrcaGANxMcG4N259jVsztkV; priceUsd derived = pool spot price solVault/tokenVault*quotePriceUsd (GeckoTerminal's last trade price 4.03e-7 is an execution average on dust reserves); vault balances unchanged since 00:37:29Z (getSignaturesForAddress shows no later tx on pool or vaults); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 00:54:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = 0: no tx touched the pool after 00:37:29Z (RPC signature list)"
+    },
+    {
+      "t": 1796864640,
+      "priceUsd": 2.253e-09,
+      "reserveUsd": 1.49891e-05,
+      "quotePriceUsd": 61.4306,
+      "buys": 0,
+      "sells": 0,
+      "derived": "reserveUsd derived = solVault*quotePriceUsd + tokenVault*priceUsd, with real vault balances (1.22e-07 SOL, 3326.47173 Patchup) from postTokenBalances of tx o7hRQAe6WCSsBXeDzttsykfW7nnGxgdgK4iLATzhRRUaLbKvQ4NJn6xH174B3kUJRrcaGANxMcG4N259jVsztkV; priceUsd derived = pool spot price solVault/tokenVault*quotePriceUsd (GeckoTerminal's last trade price 4.03e-7 is an execution average on dust reserves); vault balances unchanged since 00:37:29Z (getSignaturesForAddress shows no later tx on pool or vaults); quotePriceUsd = close of GeckoTerminal SOL/USDC 1m candle starting 01:03:00Z (Raydium pool 58oQChx4yWmvKdwLLZzBi4ChoCc2fqCUWBkwMihLYQo2); buys/sells = 0: no tx touched the pool after 00:37:29Z (RPC signature list)"
+    }
+  ]
+}

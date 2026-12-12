@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
+	"strconv"
 	"sync/atomic"
 	"time"
 )
@@ -160,4 +162,104 @@ func (c *RPC) SignatureStatus(ctx context.Context, signature string) (SignatureS
 		st.Err = string(v.Err)
 	}
 	return st, nil
+}
+
+// TokenBalance is one token account balance from a transaction's meta.
+type TokenBalance struct {
+	Mint     string
+	Owner    string
+	Amount   string // raw base units
+	Decimals int
+}
+
+// TxDetails is what EXIT needs from a landed transaction.
+type TxDetails struct {
+	Found        bool
+	Slot         uint64
+	FeePayer     string
+	Err          string // non-empty if it failed on-chain
+	Fee          uint64
+	PreLamports  uint64 // fee payer
+	PostLamports uint64 // fee payer
+	Pre, Post    []TokenBalance
+}
+
+// Transaction reads a confirmed transaction (nil result = not found yet).
+func (c *RPC) Transaction(ctx context.Context, signature string) (TxDetails, error) {
+	type tokBal struct {
+		AccountIndex  int    `json:"accountIndex"`
+		Mint          string `json:"mint"`
+		Owner         string `json:"owner"`
+		UITokenAmount struct {
+			Amount   string `json:"amount"`
+			Decimals int    `json:"decimals"`
+		} `json:"uiTokenAmount"`
+	}
+	var res *struct {
+		Slot uint64 `json:"slot"`
+		Meta *struct {
+			Err               json.RawMessage `json:"err"`
+			Fee               uint64          `json:"fee"`
+			PreBalances       []uint64        `json:"preBalances"`
+			PostBalances      []uint64        `json:"postBalances"`
+			PreTokenBalances  []tokBal        `json:"preTokenBalances"`
+			PostTokenBalances []tokBal        `json:"postTokenBalances"`
+		} `json:"meta"`
+		Transaction struct {
+			Message struct {
+				AccountKeys []string `json:"accountKeys"`
+			} `json:"message"`
+		} `json:"transaction"`
+	}
+	err := c.call(ctx, "getTransaction", []any{signature, map[string]any{
+		"encoding": "json", "commitment": "confirmed", "maxSupportedTransactionVersion": 0,
+	}}, &res)
+	if err != nil {
+		return TxDetails{}, err
+	}
+	if res == nil || res.Meta == nil {
+		return TxDetails{}, nil
+	}
+	d := TxDetails{Found: true, Slot: res.Slot, Fee: res.Meta.Fee}
+	if keys := res.Transaction.Message.AccountKeys; len(keys) > 0 {
+		d.FeePayer = keys[0]
+	}
+	if len(res.Meta.Err) > 0 && string(res.Meta.Err) != "null" {
+		d.Err = string(res.Meta.Err)
+	}
+	if len(res.Meta.PreBalances) > 0 && len(res.Meta.PostBalances) > 0 {
+		d.PreLamports, d.PostLamports = res.Meta.PreBalances[0], res.Meta.PostBalances[0]
+	}
+	conv := func(in []tokBal) []TokenBalance {
+		out := make([]TokenBalance, 0, len(in))
+		for _, b := range in {
+			out = append(out, TokenBalance{Mint: b.Mint, Owner: b.Owner, Amount: b.UITokenAmount.Amount, Decimals: b.UITokenAmount.Decimals})
+		}
+		return out
+	}
+	d.Pre, d.Post = conv(res.Meta.PreTokenBalances), conv(res.Meta.PostTokenBalances)
+	return d, nil
+}
+
+// OwnerDelta is the change in owner's balance of mint across the transaction,
+// in UI units (post - pre). ok=false when the owner had no account for mint.
+func (d TxDetails) OwnerDelta(owner, mint string) (delta float64, ok bool) {
+	sum := func(bals []TokenBalance) (float64, bool) {
+		total, seen := 0.0, false
+		for _, b := range bals {
+			if b.Owner != owner || b.Mint != mint {
+				continue
+			}
+			v, err := strconv.ParseFloat(b.Amount, 64)
+			if err != nil {
+				continue
+			}
+			total += v / math.Pow10(b.Decimals)
+			seen = true
+		}
+		return total, seen
+	}
+	pre, okPre := sum(d.Pre)
+	post, okPost := sum(d.Post)
+	return post - pre, okPre || okPost
 }

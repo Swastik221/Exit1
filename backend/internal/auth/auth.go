@@ -40,7 +40,7 @@ type Config struct {
 	Domain     string        // RFC 4501 authority the user is signing in to, e.g. "exit.app"
 	URI        string        // audience URI, e.g. "https://exit.app"
 	Statement  string        // human-readable statement shown in the wallet
-	ChainID    string        // "mainnet" | "devnet" | …
+	ChainID    string        // "mainnet" | "devnet" | ...
 	NonceTTL   time.Duration // default 5m
 	SessionTTL time.Duration // default 12h
 	// MaxOutstandingNonces caps unused, unexpired nonces per wallet (anti-flooding).

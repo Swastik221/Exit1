@@ -86,7 +86,7 @@ export async function scheduleSimulatedAlert(mint: string, alertId?: number) {
   return Notifications.scheduleNotificationAsync({
     content: {
       title: 'Simulated alert (local)',
-      body: 'Local test notification — not delivered through FCM.',
+      body: 'Local test notification - not delivered through FCM.',
       data: { type: 'risk_alert', mint, alertId: alertId ? String(alertId) : '', level: 'high', simulated: 'true' },
     },
     trigger: { type: SchedulableTriggerInputTypes.TIME_INTERVAL, seconds: 2, channelId: ALERT_CHANNEL_ID },

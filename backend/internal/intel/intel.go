@@ -70,7 +70,7 @@ type Config struct {
 	Critical    Thresholds
 
 	AbnormalZ          float64 // z-score for an abnormal 5m withdrawal
-	AbnormalMinPct     float64 // …and at least this much withdrawn
+	AbnormalMinPct     float64 // ...and at least this much withdrawn
 	AbnormalMinSamples int
 
 	PriceDropPct   float64 // price drop that is called out when liquidity is stable
@@ -108,7 +108,7 @@ var windows = []struct {
 	d     time.Duration
 }{{"5m", 5 * time.Minute}, {"15m", 15 * time.Minute}, {"1h", time.Hour}}
 
-// WindowTolerance: how far from (now − window) an earlier observation may be.
+// WindowTolerance: how far from (now - window) an earlier observation may be.
 func WindowTolerance(d time.Duration) time.Duration {
 	t := d / 4
 	if t < 90*time.Second {
@@ -440,7 +440,7 @@ func abnormality(current float64, baseline []float64, cfg Config) domain.Abnorma
 }
 
 // ExitCost: selling sizeUSD into a constant-product pool whose token side is
-// worth depthUSD, with fee f. Output = V(1−f)·D / (D + V(1−f)) in value terms.
+// worth depthUSD, with fee f. Output = V(1-f)·D / (D + V(1-f)) in value terms.
 func ExitCost(sizeUSD, depthUSD, f float64) domain.ExitEstimate {
 	in := sizeUSD * (1 - f)
 	out := in * depthUSD / (depthUSD + in)
@@ -450,7 +450,7 @@ func ExitCost(sizeUSD, depthUSD, f float64) domain.ExitEstimate {
 }
 
 // SafeExitUSD: largest V with total cost ≤ c. Solving
-// (1−f)·D / (D + V(1−f)) = 1 − c  ⇒  V = D·(c − f) / ((1 − c)(1 − f)).
+// (1-f)·D / (D + V(1-f)) = 1 - c  =>  V = D·(c - f) / ((1 - c)(1 - f)).
 // Nil when the fee alone exceeds the budget.
 func SafeExitUSD(depthUSD, f, c float64) *float64 {
 	if c <= f || depthUSD <= 0 {
@@ -460,7 +460,7 @@ func SafeExitUSD(depthUSD, f, c float64) *float64 {
 	return &v
 }
 
-// StabilityScore = 100 · Π_w (1 − clamp(withdrawal_w / critical_w)), × 0.7 if abnormal.
+// StabilityScore = 100 · Π_w (1 - clamp(withdrawal_w / critical_w)), × 0.7 if abnormal.
 // Windows with unknown data are skipped; liquidity added counts as no penalty.
 func StabilityScore(trend []domain.WindowChange, abnormal bool, cfg Config) float64 {
 	s := 1.0
@@ -490,7 +490,7 @@ func FlowScore(buys, sells float64) float64 {
 	return clamp(1-2*math.Max(0, sellShare-0.5), 0, 1)
 }
 
-// IceThickness = stability × (0.6·depth + 0.4·flow); flow unknown ⇒ depth only.
+// IceThickness = stability × (0.6·depth + 0.4·flow); flow unknown => depth only.
 func IceThickness(stability, depth float64, flow *float64) float64 {
 	quality := depth
 	if flow != nil {

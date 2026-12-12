@@ -5,6 +5,7 @@ import (
 	"errors"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/Swastik221/Exit/backend/internal/domain"
 )
@@ -113,6 +114,11 @@ func TestMigration0002PreservesWatchlistRows(t *testing.T) {
 	mustExec(`DROP TABLE watches`)
 	mustExec(`DROP TABLE sells`)
 	mustExec(`DELETE FROM schema_migrations WHERE version = '0002_watches_sells'`)
+	// 0005 altered watches; undo it too so the upgrade re-applies it in order.
+	mustExec(`DROP INDEX idx_alerts_wallet_time`)
+	mustExec(`ALTER TABLE alerts DROP COLUMN watch_id`)
+	mustExec(`ALTER TABLE alerts DROP COLUMN wallet`)
+	mustExec(`DELETE FROM schema_migrations WHERE version = '0005_watch_rules'`)
 	mustExec(`CREATE TABLE watchlist (wallet TEXT NOT NULL, mint TEXT NOT NULL, created_at INTEGER NOT NULL, PRIMARY KEY (wallet, mint))`)
 	mustExec(`INSERT INTO watchlist VALUES (?, ?, 100)`, walletA, mintX)
 	s.Close()
@@ -166,5 +172,81 @@ func TestWatchOwnershipAndSells(t *testing.T) {
 	}
 	if _, err := s.Sell(ctx, "missing"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("missing sell: %v", err)
+	}
+}
+
+func TestAlertDeliveredAndTappedTimestamps(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	w, _, err := s.AddWatch(ctx, walletA, mintX)
+	if err != nil {
+		t.Fatal(err)
+	}
+	from, to, drop := 1000.0, 600.0, 40.0
+	a, err := s.InsertAlertRecord(ctx, domain.AlertInput{Mint: mintX, WatchID: w.ID, Wallet: walletA, Level: domain.RiskHigh,
+		Reason: "Liquidity down 40% in 20 minutes.", Kind: "liquidity_drop", FromIndex: &from, ToIndex: &to, DropPct: &drop})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fired := time.Unix(1_800_000_000, 0)
+	if err := s.MarkAlertDelivered(ctx, a.ID, fired.Add(2*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAlertDelivered(ctx, a.ID, fired.Add(9*time.Second)); err != nil { // first delivery wins
+		t.Fatal(err)
+	}
+	if err := s.MarkAlertTapped(ctx, a.ID, walletB, fired); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("another wallet must not mark the tap: %v", err)
+	}
+	if err := s.MarkAlertTapped(ctx, a.ID, walletA, fired.Add(12*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.MarkAlertTapped(ctx, a.ID, walletA, fired.Add(30*time.Second)); err != nil { // first tap wins
+		t.Fatal(err)
+	}
+	var gotFrom, gotTo, gotDrop float64
+	var delivered, tapped int64
+	if err := s.db.QueryRowContext(ctx, `SELECT from_index, to_index, drop_pct, delivered_at, tapped_at FROM alerts WHERE id = ?`, a.ID).
+		Scan(&gotFrom, &gotTo, &gotDrop, &delivered, &tapped); err != nil {
+		t.Fatal(err)
+	}
+	if gotFrom != 1000 || gotTo != 600 || gotDrop != 40 || delivered != fired.Unix()+2 || tapped != fired.Unix()+12 {
+		t.Fatalf("alert row = %v %v %v %v %v", gotFrom, gotTo, gotDrop, delivered, tapped)
+	}
+}
+
+func TestSellSettlementAndReprice(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	alertID := int64(3)
+	sig := "5sig"
+	if _, err := s.CreateSell(ctx, domain.Sell{Signature: sig, Wallet: walletA, QuoteID: "q", InputMint: mintX,
+		OutputMint: domain.MintUSDC, InAmount: "1", OutAmount: "1", Status: domain.SellSubmitted, Source: "wallet", AlertID: &alertID}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.UpdateSellStatus(ctx, sig, domain.SellConfirmed, ""); err != nil {
+		t.Fatal(err)
+	}
+	sold, out := 100.0, 42.0
+	due := time.Unix(1_800_003_600, 0)
+	if err := s.SettleSell(ctx, sig, SellSettlement{Slot: 9, SoldTokens: &sold, OutUSDC: &out}, due); err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := s.SellsDueForReprice(ctx, due.Add(-time.Second), 10); len(got) != 0 {
+		t.Fatalf("not due yet: %v", got)
+	}
+	got, err := s.SellsDueForReprice(ctx, due, 10)
+	if err != nil || len(got) != 1 || !got[0].Confirmed || *got[0].Slot != 9 || *got[0].AlertID != 3 || got[0].Source != "wallet" {
+		t.Fatalf("due = %+v %v", got, err)
+	}
+	if err := s.RepriceSell(ctx, sig, 10); err != nil {
+		t.Fatal(err)
+	}
+	sell, _ := s.Sell(ctx, sig)
+	if *sell.ValueLaterUSD != 10 || *sell.SavedUSD != 32 {
+		t.Fatalf("sell = %+v", sell)
+	}
+	if got, _ := s.SellsDueForReprice(ctx, due.Add(time.Hour), 10); len(got) != 0 {
+		t.Fatal("re-priced sells are not due again")
 	}
 }

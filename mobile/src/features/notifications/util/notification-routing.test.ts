@@ -13,6 +13,21 @@ describe('routeForNotificationData', () => {
     })
   })
 
+  test('carries the thickness before the drop so the ice can crack on open', () => {
+    assert.deepEqual(
+      routeForNotificationData({
+        type: 'risk_alert',
+        mint: MINT,
+        alertId: '42',
+        watchId: '3',
+        thicknessBefore: '100',
+        thicknessAfter: '12',
+        dropPct: '41.0',
+      }),
+      { pathname: '/token/[mint]', params: { mint: MINT, alertId: '42', from: '100' } },
+    )
+  })
+
   test('works without an alert id (FCM data values are strings; missing is fine)', () => {
     assert.deepEqual(routeForNotificationData({ type: 'risk_alert', mint: ` ${MINT} ` }), {
       pathname: '/token/[mint]',
@@ -33,6 +48,20 @@ describe('routeForNotificationData', () => {
 })
 
 describe('parseRiskAlertPayload', () => {
+  test('reads the spec data block and rejects out-of-range numbers', () => {
+    const p = parseRiskAlertPayload({
+      type: 'risk_alert',
+      mint: MINT,
+      alertId: '9',
+      thicknessBefore: '80',
+      thicknessAfter: '250',
+      dropPct: 'abc',
+    })
+    assert.equal(p?.thicknessBefore, 80)
+    assert.equal(p?.thicknessAfter, null)
+    assert.equal(p?.dropPct, null)
+  })
+
   test('drops non-positive / non-integer alert ids', () => {
     assert.equal(parseRiskAlertPayload({ type: 'risk_alert', mint: MINT, alertId: 'abc' })?.alertId, null)
     assert.equal(parseRiskAlertPayload({ type: 'risk_alert', mint: MINT, alertId: '-1' })?.alertId, null)

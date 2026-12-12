@@ -25,7 +25,7 @@ type Observation struct {
 	TokenIsBase bool
 
 	TokenPriceUSD   float64 // watched token
-	CounterPriceUSD float64 // the other asset in the pool (SOL, USDC, …)
+	CounterPriceUSD float64 // the other asset in the pool (SOL, USDC, ...)
 	ReserveUSD      float64 // total pool value
 
 	// Estimated under a value-balanced (50/50) pool assumption.
@@ -66,7 +66,7 @@ const (
 
 // Normalize converts raw pools for mint into observations. It never turns
 // missing data into zero liquidity: such pools are excluded with a reason.
-// A pool that explicitly reports a zero reserve with valid prices IS kept —
+// A pool that explicitly reports a zero reserve with valid prices IS kept -
 // that is a real observation of a drained pool.
 func Normalize(mint string, pools []coingecko.Pool, observedAt time.Time, source string) ([]Observation, []Excluded) {
 	var included []Observation

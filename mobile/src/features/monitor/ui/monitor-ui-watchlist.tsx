@@ -37,11 +37,11 @@ export function MonitorUiWatchlist({ wallet }: { wallet: string }) {
         onPress={() => add.mutate(trimmed, { onSuccess: () => setMint('') })}
         variant="outline"
       >
-        {add.isPending ? 'Adding…' : 'Watch token'}
+        {add.isPending ? 'Adding...' : 'Watch token'}
       </Button>
 
       {watches.isPending ? (
-        <Card.Description>Loading…</Card.Description>
+        <Card.Description>Loading...</Card.Description>
       ) : watches.isError ? (
         <Text className="text-sm text-danger">{formatError(watches.error)}</Text>
       ) : watches.data.length === 0 ? (

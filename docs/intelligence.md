@@ -42,7 +42,7 @@ Freshness is not a stored column. It is derived from `taken_at` relative to "now
 
 ## Formulas
 
-Notation: for pool *i*, `R` = reserve in USD (both sides), `p_t` = token price, `p_c` = counter-asset price (SOL, USDC, …).
+Notation: for pool *i*, `R` = reserve in USD (both sides), `p_t` = token price, `p_c` = counter-asset price (SOL, USDC, ...).
 
 ### 1. Which side is the token (`market.Normalize`)
 A pool lists a base and a quote token. If the watched mint is the **quote**, its price comes from `quote_token_price_usd`, and buy/sell counts are swapped. Buying the base token means selling ours. A live BONK pool (`bonk / Bonk`) has BONK as the quote; reading the base price there would be off by about 50×.
@@ -64,10 +64,10 @@ Estimated reserves: `x̂ = R/(2·p_t)` and `ŷ = R/(2·p_c)`.
 - Price comes from the deepest included pool.
 
 ### 4. Window withdrawal (`windowChange`)
-For each window `w ∈ {5m, 15m, 1h}`, take each pool's observation nearest to `now − w`, within a tolerance of `max(w/4, 90 s)`. Pool *i* has to be present both then and now:
+For each window `w ∈ {5m, 15m, 1h}`, take each pool's observation nearest to `now - w`, within a tolerance of `max(w/4, 90 s)`. Pool *i* has to be present both then and now:
 
 ```
-withdrawal_w = Σ_i R_i(then) · (1 − L_i(now) / L_i(then))  /  Σ_i R_i(then)      [%]
+withdrawal_w = Σ_i R_i(then) · (1 - L_i(now) / L_i(then))  /  Σ_i R_i(then)      [%]
 coverage_w   = Σ_matched R_i(then) / Σ_all-then R_i(then)
 ```
 
@@ -77,7 +77,7 @@ This is value-weighted across pools; `L` units of different pools are never summ
 Baseline: the reserve-weighted aggregate 5-minute withdrawal for each observation over the past 24 h, excluding the current one.
 
 ```
-z = (withdrawal_5m − mean) / max(stdev, 1 pp)
+z = (withdrawal_5m - mean) / max(stdev, 1 pp)
 abnormal ⇔ z ≥ 3  ∧  withdrawal_5m ≥ 5%  ∧  samples ≥ 12
 ```
 
@@ -91,16 +91,16 @@ This uses the longest window that has adequate coverage:
 | `liquidity_removed_with_price_drop` | withdrawal ≥ elevated threshold and price fell ≥ 5% |
 | `liquidity_removed` | withdrawal ≥ elevated threshold |
 | `price_decline_without_liquidity_removal` | price fell ≥ 15% and withdrawal is below the elevated threshold. **Status stays normal**, and the explanation says so. |
-| `liquidity_added` | withdrawal ≤ −(elevated threshold) |
+| `liquidity_added` | withdrawal ≤ -(elevated threshold) |
 | `stable` | otherwise |
 
 ### 7. Exit cost and slippage (`ExitCost`)
 Selling `V` USD with pool fee `f` into the combined token-side depth `D = tokenSideUsd`:
 
 ```
-out      = V(1−f) · D / (D + V(1−f))
-slippage = V(1−f) / (D + V(1−f))          (price impact)
-cost%    = 1 − out / V                    (impact + fee)
+out      = V(1-f) · D / (D + V(1-f))
+slippage = V(1-f) / (D + V(1-f))          (price impact)
+cost%    = 1 - out / V                    (impact + fee)
 ```
 
 For several CPMM pools at the same price, optimal split routing (what Jupiter does) behaves like one pool with the summed reserves, so the aggregate `D` is the right depth. The fee `f` is reserve-weighted over **all** included pools. A pool without a published fee tier counts as 25 bps, and `feeAssumed` is true when most of the depth has no published fee.
@@ -109,21 +109,21 @@ For several CPMM pools at the same price, optimal split routing (what Jupiter do
 The largest sell whose total cost is ≤ `c` (`EXIT_SAFE_EXIT_MAX_COST_PCT`, default 2%):
 
 ```
-V* = D · (c − f) / ((1 − c)(1 − f))          (none if f ≥ c)
+V* = D · (c - f) / ((1 - c)(1 - f))          (none if f ≥ c)
 ```
 
 `safeExitTokens = V* / price`. This is only computed on fresh data.
 
-### 9. Liquidity stability score (0–100)
+### 9. Liquidity stability score (0-100)
 ```
-stability = 100 · Π_w (1 − clamp(withdrawal_w / critical_w, 0, 1))   × 0.7 if abnormal
+stability = 100 · Π_w (1 - clamp(withdrawal_w / critical_w, 0, 1))   × 0.7 if abnormal
 ```
 Windows with no data are skipped, and added liquidity counts as no penalty. Any window at its critical threshold drives the score to 0.
 
-### 10. Ice thickness (0–100): EXIT's headline risk score
+### 10. Ice thickness (0-100): EXIT's headline risk score
 ```
-depth = clamp((log10 L_usd − log10 1,000) / (log10 1,000,000 − log10 1,000), 0, 1)
-flow  = clamp(1 − 2·max(0, sells/(buys+sells) − 0.5), 0, 1)     (1h trades; omitted if unknown)
+depth = clamp((log10 L_usd - log10 1,000) / (log10 1,000,000 - log10 1,000), 0, 1)
+flow  = clamp(1 - 2·max(0, sells/(buys+sells) - 0.5), 0, 1)     (1h trades; omitted if unknown)
 ice   = stability · (0.6·depth + 0.4·flow)                       (depth only if flow unknown)
 ```
 Labels: **thick** ≥ 70, **firm** ≥ 40, **thin** ≥ 15, **cracking** < 15. Think of it as how thick the ice is under the position. Depth is log-scaled because $10k to $100k matters as much as $100k to $1M for exit risk. The weights 0.6 and 0.4 and the depth anchors are judgement calls, so treat them as tuning parameters.
@@ -132,12 +132,12 @@ Labels: **thick** ≥ 70, **firm** ≥ 40, **thin** ≥ 15, **cracking** < 15. T
 
 | Status | Rule | Alert level |
 |---|---|---|
-| `stale_data` (M4) | Latest observation older than `EXIT_STALE_AFTER` (5 m) | – (never alerts) |
-| `insufficient_data` | No observation at all, or no usable pool | – (never alerts) |
+| `stale_data` (M4) | Latest observation older than `EXIT_STALE_AFTER` (5 m) | - (never alerts) |
+| `insufficient_data` | No observation at all, or no usable pool | - (never alerts) |
 | `critical` | Any window withdrawal ≥ critical threshold | `critical` |
 | `significant` | Any window ≥ significant threshold | `high` |
 | `elevated` | Any window ≥ elevated threshold, **or** an abnormal 5-minute withdrawal | `elevated` |
-| `normal` | Otherwise, including price-only declines | – |
+| `normal` | Otherwise, including price-only declines | - |
 
 Default thresholds, in % of price-adjusted liquidity withdrawn:
 
@@ -196,10 +196,10 @@ Cooldowns: elevated 60 m, high 30 m, critical 15 m. Each alert stores `measureme
 
 | Variable | Default | Notes |
 |---|---|---|
-| `COINGECKO_API_KEY` | – | Set it for CoinGecko Pro (production). Unset means the free GeckoTerminal API, **development only**. |
+| `COINGECKO_API_KEY` | - | Set it for CoinGecko Pro (production). Unset means the free GeckoTerminal API, **development only**. |
 | `COINGECKO_RATE_PER_MIN` | 10 public / 250 pro | Client-side budget. A 429 pauses **all** callers (Retry-After, or 30 s). |
 | `EXIT_MONITOR_ENABLED` | `true` | Background polling. |
-| `EXIT_POLL_INTERVAL` | `60s` (min 10s) | Matches the upstream cache (`max-age` 30–60 s). |
+| `EXIT_POLL_INTERVAL` | `60s` (min 10s) | Matches the upstream cache (`max-age` 30-60 s). |
 | `EXIT_MONITOR_CONCURRENCY` | `2` | Tokens polled in parallel. |
 | `EXIT_STALE_AFTER` | `5m` | Older data means `insufficient_data`. |
 | `EXIT_SNAPSHOT_RETENTION` | `72h` (min 24h) | The 24 h baseline needs ≥ 24 h. |
@@ -212,10 +212,10 @@ Cooldowns: elevated 60 m, high 30 m, critical 15 m. Each alert stores `measureme
 
 - **CPMM model.** The invariant, the estimated reserves and the exit-cost formulas assume constant-product pools. Concentrated-liquidity pools (Orca Whirlpool, Raydium CLMM, Meteora DLMM) only approximate this. Liquidity outside the active range does not absorb sells, so near large ranges the exit cost may be **underestimated**. Use a Jupiter quote for the binding number (the sell flow already does).
 - **Top 20 pools only.** This is the first page, ordered by liquidity; long-tail pools beyond it are ignored.
-- **Data latency and freshness.** Upstream data is cached for 30–60 s, so a withdrawal shows up within roughly one to two poll intervals. Observation time is when EXIT fetched the data, not the on-chain slot. In the M3 live run, consecutive polls sometimes returned **identical** upstream values (cache hits). `freshness` therefore measures fetch age, which can understate true data age by up to about 60 s.
+- **Data latency and freshness.** Upstream data is cached for 30-60 s, so a withdrawal shows up within roughly one to two poll intervals. Observation time is when EXIT fetched the data, not the on-chain slot. In the M3 live run, consecutive polls sometimes returned **identical** upstream values (cache hits). `freshness` therefore measures fetch age, which can understate true data age by up to about 60 s.
 - **Reserves are estimates.** They assume a value-balanced pool. Token reserves are not read from vault accounts.
 - **Free-API rate limits are stricter than documented.** In the M3 live run, HTTP 429 arrived after about 6 calls in under a minute, with no `Retry-After` header.
-- **Fees.** Parsed from pool names when present (`… 0.25%`), otherwise assumed to be 25 bps.
+- **Fees.** Parsed from pool names when present (`... 0.25%`), otherwise assumed to be 25 bps.
 
 ## Performance (measured)
 
@@ -223,11 +223,11 @@ From `EXIT_PERF=1 go test -run Perf -v ./internal/store`, with 1.44 M rows (50 t
 
 | Operation | Rows | Time |
 |---|---|---|
-| Insert (batched transaction) | 1.44 M | 20–31 s total |
-| `PoolHistory` (75 min, one token) | 1,500 | 4.6–8.5 ms |
-| `Withdrawal5mBaseline` (24 h, one token) | 1,440 | 46–65 ms |
+| Insert (batched transaction) | 1.44 M | 20-31 s total |
+| `PoolHistory` (75 min, one token) | 1,500 | 4.6-8.5 ms |
+| `Withdrawal5mBaseline` (24 h, one token) | 1,440 | 46-65 ms |
 | One prune batch (write-lock hold) | 5,000 | ~240 ms |
-| Storage | – | 190 bytes/row (274 MB) |
+| Storage | - | 190 bytes/row (274 MB) |
 
 Sizing: rows per day = tokens × pools (≤20) × 1,440. At 50 tokens with 72 h retention, that is about 4.3 M rows, roughly 820 MB. Pruning runs hourly in 5,000-row batches so it never blocks the API. Memory use is small: the ingestor caches one normalized fetch per token, and each evaluation loads at most about 75 minutes of history for one token. `TestLiquidityQueriesUseIndexes` asserts that every hot query uses an index.
 

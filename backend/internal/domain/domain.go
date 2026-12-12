@@ -52,6 +52,56 @@ type Watch struct {
 	Symbol    string    `json:"symbol,omitempty"`
 	Name      string    `json:"name,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+	Rule      WatchRule `json:"rule"`
+	ArmedAt   time.Time `json:"armedAt"`
+}
+
+// WatchRule is the trigger a watch evaluates every poll. One type ships:
+// "liquidity_drop" fires when the liquidity index falls DropPct below its
+// trailing maximum over WindowMin minutes.
+type WatchRule struct {
+	Type      string  `json:"type"`
+	DropPct   float64 `json:"dropPct"`
+	WindowMin int     `json:"windowMin"`
+}
+
+const RuleLiquidityDrop = "liquidity_drop"
+
+// DefaultWatchRule is the build-spec default: 25% below the 60-minute trailing max.
+func DefaultWatchRule() WatchRule {
+	return WatchRule{Type: RuleLiquidityDrop, DropPct: 25, WindowMin: 60}
+}
+
+// Validate fills defaults and bounds-checks a client-supplied rule.
+func (r *WatchRule) Validate() error {
+	if r.Type == "" {
+		r.Type = RuleLiquidityDrop
+	}
+	if r.Type != RuleLiquidityDrop {
+		return errors.New(`rule.type must be "liquidity_drop"`)
+	}
+	if r.DropPct == 0 {
+		r.DropPct = 25
+	}
+	if r.WindowMin == 0 {
+		r.WindowMin = 60
+	}
+	if r.DropPct < 5 || r.DropPct > 90 {
+		return errors.New("rule.dropPct must be between 5 and 90")
+	}
+	if r.WindowMin < 5 || r.WindowMin > 240 {
+		return errors.New("rule.windowMin must be between 5 and 240")
+	}
+	return nil
+}
+
+// WatchState is the trigger-suppression state of one watch (columns of watches).
+type WatchState struct {
+	Watch
+	FloorReserveUSD *float64  // total reserve at the first evaluation; nil = not yet observed
+	BelowCount      int       // consecutive evaluations below the threshold
+	ResetAt         time.Time // trailing max considers samples at/after this
+	LastAlertAt     time.Time
 }
 
 // WatchedToken is the Phase 1 name for Watch, kept for the deprecated routes.
@@ -68,13 +118,47 @@ type TokenMeta struct {
 // Holding is one non-zero token balance of a wallet.
 type Holding struct {
 	Mint         string `json:"mint"`
-	Amount       string `json:"amount"` // base units
+	Amount       string `json:"amount"`     // base units
+	BalanceRaw   string `json:"balanceRaw"` // build spec name for Amount
 	Decimals     int    `json:"decimals"`
 	UIAmount     string `json:"uiAmount"`
 	TokenProgram string `json:"tokenProgram"`
 	Symbol       string `json:"symbol,omitempty"`
 	Name         string `json:"name,omitempty"`
 	WatchID      *int64 `json:"watchId,omitempty"`
+	Watched      bool   `json:"watched"`
+	// Position analytics (nil when market data is unavailable for the token).
+	PriceUSD    *float64     `json:"priceUsd"`
+	ValueUSD    *float64     `json:"valueUsd"`
+	Thickness   *float64     `json:"thickness"` // 0..100 = min(100, 100·safeSizeUsd/valueUsd)
+	SafeSizeUSD *float64     `json:"safeSizeUsd"`
+	ExitCostPct *ExitCostPct `json:"exitCostPct"`
+	Demo        bool         `json:"demo,omitempty"`
+}
+
+// ExitCostPct is the modelled round-trip cost (price impact + fee, percent) of
+// selling 25%, 50% and all of a position.
+type ExitCostPct struct {
+	At25   float64 `json:"at25"`
+	At50   float64 `json:"at50"`
+	AtFull float64 `json:"atFull"`
+}
+
+// VerdictRow is one line of evidence on the token verdict card. Field names
+// the CoinGecko attribute the value came from (shown as a caption).
+type VerdictRow struct {
+	Key      string `json:"key"`
+	Label    string `json:"label"`
+	Value    string `json:"value"`
+	Severity string `json:"severity"` // "ok" | "warn" | "alarm" | "unknown"
+	Field    string `json:"field"`
+}
+
+// PoolSummary is one pool on the verdict card.
+type PoolSummary struct {
+	DEX        string  `json:"dex"`
+	Address    string  `json:"address"`
+	ReserveUSD float64 `json:"reserveUsd"`
 }
 
 // MarketStatus explains why market data may be missing.
@@ -110,6 +194,14 @@ type TokenDetail struct {
 	Alerts       []Alert      `json:"alerts"`
 	Watch        *Watch       `json:"watch"` // present when ?wallet= watches it
 	Demo         bool         `json:"demo"`
+	// Verdict card (build spec). Thickness here is market-level (position
+	// thickness needs the position; the app computes it from safeSizeUsd).
+	PriceUSD    *float64      `json:"priceUsd"`
+	SafeSizeUSD *float64      `json:"safeSizeUsd"`
+	Rows        []VerdictRow  `json:"rows"`
+	Pools       []PoolSummary `json:"pools"`
+	Attribution string        `json:"attribution"`
+	DemoLabel   string        `json:"demoLabel,omitempty"`
 	// Intelligence (M3): liquidity, trend, risk classification, ice thickness,
 	// exit cost, safe exit size, freshness and explanation. Nil when the
 	// liquidity engine is not running.
@@ -138,6 +230,17 @@ type Sell struct {
 	Error      string     `json:"error,omitempty"`
 	CreatedAt  time.Time  `json:"createdAt"`
 	UpdatedAt  time.Time  `json:"updatedAt"`
+
+	// Build spec sell flow: the wallet signs and sends; EXIT confirms.
+	Source        string     `json:"source"`            // "wallet" (wallet submitted) | "relay" (EXIT relayed)
+	AlertID       *int64     `json:"alertId,omitempty"` // the alert the user acted on
+	Confirmed     bool       `json:"confirmed"`         // landed (confirmed or finalized) without error
+	Slot          *uint64    `json:"slot,omitempty"`    // slot it landed in
+	SoldTokens    *float64   `json:"soldTokens,omitempty"`
+	OutUSDC       *float64   `json:"outUsdc"` // USDC that actually arrived (from the confirmed tx)
+	RepriceDueAt  *time.Time `json:"repriceDueAt,omitempty"`
+	ValueLaterUSD *float64   `json:"valueLaterUsd,omitempty"` // the sold tokens, re-priced an hour later
+	SavedUSD      *float64   `json:"savedUsd,omitempty"`      // outUsdc - valueLaterUsd
 }
 
 // Alert is a risk signal raised for a token. Alerts are heuristics, not
@@ -148,8 +251,9 @@ type Alert struct {
 	Level        RiskLevel       `json:"level"`
 	Reason       string          `json:"reason"`
 	CreatedAt    time.Time       `json:"createdAt"`
+	WatchID      *int64          `json:"watchId,omitempty"`
 	Source       string          `json:"source"`                 // "engine" | "demo"
-	Kind         string          `json:"kind,omitempty"`         // threshold_crossing, sudden_withdrawal, …
+	Kind         string          `json:"kind,omitempty"`         // threshold_crossing, sudden_withdrawal, ...
 	Measurements json.RawMessage `json:"measurements,omitempty"` // values the alert was based on
 	ObservedAt   *time.Time      `json:"observedAt,omitempty"`   // market observation time
 }
@@ -157,12 +261,18 @@ type Alert struct {
 // AlertInput is what the alerting service persists and pushes.
 type AlertInput struct {
 	Mint         string
+	WatchID      int64  // 0 = token-wide engine alert
+	Wallet       string // set with WatchID: only this wallet's devices are notified
+	Title        string // push title override ("" = default)
+	PushData     map[string]string
 	Level        RiskLevel
 	Reason       string
 	Source       string
 	Kind         string
 	Measurements map[string]any
 	ObservedAt   *time.Time
+	// liquidity_drop rule values (build spec alerts table); nil for other kinds.
+	FromIndex, ToIndex, DropPct *float64
 }
 
 // AlertState is the per-token alert engine state (table alert_state).
@@ -186,6 +296,7 @@ type ExitQuote struct {
 	OutAmount      string    `json:"outAmount"`
 	MinOutAmount   string    `json:"minOutAmount"`
 	SlippageBps    int       `json:"slippageBps"`
+	SlippageReason string    `json:"slippageReason,omitempty"`
 	PriceImpactPct string    `json:"priceImpactPct"`
 	RouteLabels    []string  `json:"routeLabels"`
 	ExpiresAt      time.Time `json:"expiresAt"`
@@ -197,6 +308,14 @@ type ExitQuote struct {
 	Routes      []QuoteRoute     `json:"routes"`
 	Assessment  *QuoteAssessment `json:"assessment"`
 	Disclaimer  string           `json:"disclaimer"`
+
+	// Build spec contract: the transaction is built at tap time, returned
+	// UNSIGNED with the quote, and signed AND sent by the wallet
+	// (signAndSendTransactions). The backend never signs.
+	OutUSDC              *float64 `json:"outUsdc"`              // expected USDC out (UI units); nil when the output is not USDC
+	RouteLabel           string   `json:"routeLabel"`           // "Raydium > Orca"
+	UnsignedTxBase64     string   `json:"unsignedTxBase64"`     // versioned transaction, fee payer = the wallet
+	LastValidBlockHeight uint64   `json:"lastValidBlockHeight"` // the transaction is dead after this height
 }
 
 // UnsignedExitTransaction is a serialized, UNSIGNED transaction for the user's
@@ -213,6 +332,9 @@ type UnsignedExitTransaction struct {
 	RevalidatedOutAmount string    `json:"revalidatedOutAmount"`
 	RevalidatedAt        time.Time `json:"revalidatedAt"`
 }
+
+// MintUSDC is mainnet USDC, the asset sells exit into.
+const MintUSDC = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v"
 
 var (
 	ErrInvalidAddress = errors.New("invalid Solana address")
@@ -279,7 +401,7 @@ func decodeBase58(s string) ([]byte, error) {
 // ---- Liquidity intelligence (M3) -------------------------------------------
 // Formulas: docs/intelligence.md. All percentages are in percent units
 // (12.5 means 12.5%). Pointers are nil when the value cannot be computed
-// from the available data — never a fabricated zero.
+// from the available data - never a fabricated zero.
 
 type RiskStatus string
 
@@ -446,10 +568,10 @@ type QuoteWarning struct {
 type QuoteAssessment struct {
 	InputUSD          *float64       `json:"inputUsd"`       // input value at Jupiter USD prices
 	OutputUSD         *float64       `json:"outputUsd"`      // quoted output value at Jupiter USD prices
-	QuotedCostPct     *float64       `json:"quotedCostPct"`  // 1 − outputUsd/inputUsd (impact + fees + price-source spread)
+	QuotedCostPct     *float64       `json:"quotedCostPct"`  // 1 - outputUsd/inputUsd (impact + fees + price-source spread)
 	PriceImpactPct    *float64       `json:"priceImpactPct"` // Jupiter's reported impact, percent
 	EngineCostPct     *float64       `json:"engineCostPct"`  // EXIT CPMM estimate for the same USD size
-	DivergencePct     *float64       `json:"divergencePct"`  // quotedCostPct − engineCostPct (percentage points)
+	DivergencePct     *float64       `json:"divergencePct"`  // quotedCostPct - engineCostPct (percentage points)
 	RiskStatus        RiskStatus     `json:"riskStatus,omitempty"`
 	Warnings          []QuoteWarning `json:"warnings"`
 	RequiresAck       bool           `json:"requiresAcknowledgement"`

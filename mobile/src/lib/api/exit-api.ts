@@ -8,7 +8,6 @@ import type {
   UnregisterDeviceRequest,
   CreateWatchRequest,
   DemoStartResponse,
-  Device,
   HealthResponse,
   HoldingsResponse,
   ListResponse,
@@ -17,9 +16,7 @@ import type {
   SellQuote,
   SellQuoteRequest,
   SellSubmitRequest,
-  SellTransactionRequest,
   TokenDetail,
-  UnsignedSellTransaction,
   Watch,
 } from '@/lib/api/types'
 
@@ -38,7 +35,7 @@ export const exitApi = {
 
   authLogout: () => apiRequest<void>('/v1/auth/logout', { method: 'POST' }),
 
-  registerDevice: (req: RegisterDeviceRequest) => apiRequest<Device>('/v1/device', { method: 'POST', body: req }),
+  registerDevice: (req: RegisterDeviceRequest) => apiRequest<void>('/v1/device', { method: 'POST', body: req }),
 
   unregisterDevice: (req: UnregisterDeviceRequest) => apiRequest<void>('/v1/device', { method: 'DELETE', body: req }),
 
@@ -51,26 +48,25 @@ export const exitApi = {
   alerts: (wallet: string, signal?: AbortSignal) =>
     apiRequest<ListResponse<Alert>>(`/v1/wallet/${enc(wallet)}/alerts?limit=50`, { signal }),
 
-  token: (mint: string, wallet: string | null, signal?: AbortSignal) =>
-    apiRequest<TokenDetail>(`/v1/token/${enc(mint)}${wallet ? `?wallet=${enc(wallet)}` : ''}`, {
-      signal,
-      timeoutMs: 15_000,
-    }),
+  /** alertId: opened from that alert's notification (the backend records the tap). */
+  token: (mint: string, wallet: string | null, signal?: AbortSignal, alertId?: number) => {
+    const q = [wallet ? `wallet=${enc(wallet)}` : '', alertId ? `alertId=${alertId}` : ''].filter(Boolean).join('&')
+    return apiRequest<TokenDetail>(`/v1/token/${enc(mint)}${q ? `?${q}` : ''}`, { signal, timeoutMs: 15_000 })
+  },
 
   createWatch: (req: CreateWatchRequest) => apiRequest<Watch>('/v1/watch', { method: 'POST', body: req }),
 
   deleteWatch: (watchId: number, wallet: string) =>
     apiRequest<void>(`/v1/watch/${watchId}?wallet=${enc(wallet)}`, { method: 'DELETE' }),
 
-  sellQuote: (req: SellQuoteRequest) => apiRequest<SellQuote>('/v1/sell/quote', { method: 'POST', body: req }),
-
-  sellTransaction: (req: SellTransactionRequest) =>
-    apiRequest<UnsignedSellTransaction>('/v1/sell/transaction', { method: 'POST', body: req, timeoutMs: 20_000 }),
+  sellQuote: (req: SellQuoteRequest) =>
+    apiRequest<SellQuote>('/v1/sell/quote', { method: 'POST', body: req, timeoutMs: 20_000 }),
 
   sellSubmit: (req: SellSubmitRequest) =>
     apiRequest<Sell>('/v1/sell/submit', { method: 'POST', body: req, timeoutMs: 30_000 }),
 
   sellStatus: (signature: string, signal?: AbortSignal) => apiRequest<Sell>(`/v1/sell/${enc(signature)}`, { signal }),
 
-  demoStart: (wallet: string) => apiRequest<DemoStartResponse>('/v1/demo/start', { method: 'POST', body: { wallet } }),
+  demoStart: (wallet: string) =>
+    apiRequest<DemoStartResponse>('/v1/demo/start', { method: 'POST', body: { pubkey: wallet } }),
 }
