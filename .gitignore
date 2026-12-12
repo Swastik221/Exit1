@@ -33,3 +33,7 @@ coverage.out
 *.db-wal
 *.sqlite
 data/
+
+# --- Release builds ---
+*.apk
+*.aab
