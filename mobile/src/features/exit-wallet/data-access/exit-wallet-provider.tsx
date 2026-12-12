@@ -34,13 +34,20 @@ export interface ExitWallet {
   seekerAvailability: SeekerAvailability | 'checking'
   /** Last connect/disconnect error, normalized. Cleared on the next attempt. */
   error: WalletError | null
-  connect(): Promise<string>
+  /** Seeker Connect first (MWA fallback when it cannot reach a wallet), or the given source only. */
+  connect(source?: WalletSource): Promise<string>
   disconnect(): Promise<void>
   /**
    * Ask the wallet to sign serialized transaction bytes ON-DEVICE. Only call
    * after verifyUnsignedExitTransaction and an explicit user confirmation.
    */
   signTransaction(transaction: Uint8Array): Promise<Uint8Array>
+  /**
+   * Ask the wallet to sign AND send (signAndSendTransactions); resolves to the
+   * base58 signature. Only call after verifyUnsignedExitTransaction and an
+   * explicit user confirmation.
+   */
+  signAndSendTransaction(transaction: Uint8Array, minContextSlot: number): Promise<string>
   /** Sign an off-chain message (Sign-In With Solana). Validate the message first. */
   signMessage(message: Uint8Array): Promise<Uint8Array>
 }
@@ -122,34 +129,40 @@ export function ExitWalletProvider({ children }: PropsWithChildren) {
   const session = explicitSession ?? mwaRestored
   const effectiveStatus: WalletStatus = session ? 'connected' : status === 'connected' ? 'disconnected' : status
 
-  const connect = useCallback(async () => {
-    setError(null)
-    setStatus('connecting')
-    const attempt = async (source: WalletSource) => {
-      const address = await ports[source].connect()
-      storage.set(LAST_SOURCE_KEY, source)
-      setSession({ address, source })
-      setStatus('connected')
-      return address
-    }
-    try {
-      if (seekerUsable) {
-        try {
-          return await attempt('seeker-connect')
-        } catch (e) {
-          // Fall back to MWA only when Seeker Connect cannot reach a wallet;
-          // a user rejection must not silently open a second wallet prompt.
-          if (!(e instanceof WalletError) || e.code !== 'unavailable') throw e
-        }
+  const connect = useCallback(
+    async (only?: WalletSource) => {
+      setError(null)
+      setStatus('connecting')
+      const attempt = async (source: WalletSource) => {
+        const address = await ports[source].connect()
+        storage.set(LAST_SOURCE_KEY, source)
+        setSession({ address, source })
+        setStatus('connected')
+        return address
       }
-      return await attempt('mobile-wallet-adapter')
-    } catch (e) {
-      const err = e instanceof WalletError ? e : new WalletError('unknown', 'connect', String(e))
-      setError(err)
-      setStatus('disconnected')
-      throw err
-    }
-  }, [ports, seekerUsable])
+      try {
+        if (only) {
+          return await attempt(only)
+        }
+        if (seekerUsable) {
+          try {
+            return await attempt('seeker-connect')
+          } catch (e) {
+            // Fall back to MWA only when Seeker Connect cannot reach a wallet;
+            // a user rejection must not silently open a second wallet prompt.
+            if (!(e instanceof WalletError) || e.code !== 'unavailable') throw e
+          }
+        }
+        return await attempt('mobile-wallet-adapter')
+      } catch (e) {
+        const err = e instanceof WalletError ? e : new WalletError('unknown', 'connect', String(e))
+        setError(err)
+        setStatus('disconnected')
+        throw err
+      }
+    },
+    [ports, seekerUsable],
+  )
 
   const disconnect = useCallback(async () => {
     setError(null)
@@ -183,6 +196,24 @@ export function ExitWalletProvider({ children }: PropsWithChildren) {
     [ports, session],
   )
 
+  const signAndSendTransaction = useCallback(
+    async (transaction: Uint8Array, minContextSlot: number) => {
+      if (!session) {
+        throw new WalletError('not_connected', 'sign', walletErrorMessage('not_connected', 'sign'))
+      }
+      try {
+        return await ports[session.source].signAndSendTransaction(transaction, minContextSlot)
+      } catch (e) {
+        if (e instanceof WalletError && e.code === 'session_lost') {
+          setSession(null)
+          setStatus('disconnected')
+        }
+        throw e
+      }
+    },
+    [ports, session],
+  )
+
   const signMessage = useCallback(
     async (message: Uint8Array) => {
       if (!session) {
@@ -203,9 +234,20 @@ export function ExitWalletProvider({ children }: PropsWithChildren) {
       connect,
       disconnect,
       signTransaction,
+      signAndSendTransaction,
       signMessage,
     }),
-    [effectiveStatus, session, seekerAvailability, error, connect, disconnect, signTransaction, signMessage],
+    [
+      effectiveStatus,
+      session,
+      seekerAvailability,
+      error,
+      connect,
+      disconnect,
+      signTransaction,
+      signAndSendTransaction,
+      signMessage,
+    ],
   )
 
   return <ExitWalletContext.Provider value={value}>{children}</ExitWalletContext.Provider>

@@ -28,6 +28,12 @@ function loadModule(): Promise<SeekerModule | null> {
   return modulePromise
 }
 
+/** The official "Connect with Seeker" native button, or null where Seeker Connect is unavailable. */
+export async function loadSeekerConnectButton(): Promise<SeekerModule['SeekerConnectButton'] | null> {
+  const mod = await loadModule()
+  return mod?.SeekerConnectButton ?? null
+}
+
 export async function configureSeekerConnect(config: SeekerConnectConfig): Promise<SeekerAvailability> {
   const mod = await loadModule()
   if (!mod) {
@@ -64,6 +70,22 @@ export async function seekerSignTransaction(transaction: Uint8Array): Promise<Ui
     throw new Error('Wallet returned no signed transaction')
   }
   return signed
+}
+
+/** Sign AND submit: the wallet sends the transaction and returns its 64-byte signature. */
+export async function seekerSignAndSendTransaction(
+  transaction: Uint8Array,
+  minContextSlot?: number,
+): Promise<Uint8Array> {
+  const mod = await requireModule()
+  const [signature] = await mod.SeekerConnect.signAndSendTransactions(
+    [transaction],
+    minContextSlot != null ? { minContextSlot } : undefined,
+  )
+  if (!signature) {
+    throw new Error('Wallet returned no transaction signature')
+  }
+  return signature
 }
 
 export async function seekerSignMessage(address: string, message: Uint8Array): Promise<Uint8Array> {
