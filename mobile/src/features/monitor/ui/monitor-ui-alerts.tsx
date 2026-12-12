@@ -1,8 +1,9 @@
 import { useRouter } from 'expo-router'
-import { Card } from 'heroui-native/card'
 import { Pressable, Text, View } from 'react-native'
 
 import { useAlerts } from '@/features/exit/data-access/exit-queries'
+import { b, Panel, type } from '@/features/exit-ui/brutal'
+import { ice } from '@/features/ice'
 import { MonitorUiRiskChip } from '@/features/monitor/ui/monitor-ui-risk-chip'
 import { ellipsify } from '@/features/wallet/util/ellipsify'
 import { formatError } from '@/features/wallet/util/format-error'
@@ -10,37 +11,52 @@ import { formatError } from '@/features/wallet/util/format-error'
 export function MonitorUiAlerts({ wallet }: { wallet: string }) {
   const router = useRouter()
   const alerts = useAlerts(wallet)
+  if (alerts.isSuccess && alerts.data.length === 0) return null
+  const shown = alerts.data?.slice(0, 10) ?? []
 
   return (
-    <Card className="gap-3 p-4">
-      <Card.Title>Recent alerts</Card.Title>
-      <Card.Description>Signals from on-chain data — not predictions or financial advice.</Card.Description>
+    <Panel
+      aside={alerts.isSuccess ? String(alerts.data.length) : undefined}
+      gap={0}
+      padded={false}
+      title="Recent alerts"
+    >
       {alerts.isPending ? (
-        <Card.Description>Loading…</Card.Description>
+        <Text style={[type.muted, { padding: b.pad }]}>Loading.</Text>
       ) : alerts.isError ? (
-        <Text className="text-sm text-danger">{formatError(alerts.error)}</Text>
-      ) : alerts.data.length === 0 ? (
-        <Card.Description>No alerts for your watched tokens.</Card.Description>
+        <Text style={[type.small, { color: ice.alarm, padding: b.pad }]}>{formatError(alerts.error)}</Text>
       ) : (
-        <View className="gap-3">
-          {alerts.data.slice(0, 10).map((alert) => (
+        <>
+          {shown.map((alert, i) => (
             <Pressable
-              className="gap-1"
+              accessibilityRole="button"
               key={alert.id}
               onPress={() =>
                 router.push({ pathname: '/token/[mint]', params: { mint: alert.mint, alertId: String(alert.id) } })
               }
+              style={({ pressed }) => ({
+                backgroundColor: pressed ? ice.iceFill : ice.surface,
+                borderTopColor: ice.ink,
+                borderTopWidth: i === 0 ? 0 : 1,
+                gap: 4,
+                padding: b.pad,
+              })}
             >
-              <View className="flex-row items-center justify-between">
-                <Text className="font-mono text-neutral-900 dark:text-white">{ellipsify(alert.mint, 6)}</Text>
+              <View style={{ alignItems: 'center', flexDirection: 'row', justifyContent: 'space-between' }}>
+                <Text style={[type.mono, { color: ice.muted, fontSize: 11 }]}>
+                  {new Date(alert.createdAt).toLocaleString()}
+                </Text>
                 <MonitorUiRiskChip level={alert.level} />
               </View>
-              <Text className="text-sm text-neutral-600 dark:text-neutral-300">{alert.reason}</Text>
-              <Text className="text-xs text-neutral-500">{new Date(alert.createdAt).toLocaleString()}</Text>
+              <Text style={[type.small, { fontWeight: '600' }]}>{alert.reason}</Text>
+              <Text style={[type.mono, { color: ice.muted, fontSize: 11 }]}>{ellipsify(alert.mint, 6)}</Text>
             </Pressable>
           ))}
-        </View>
+          <Text style={[type.note, { borderTopColor: ice.ink, borderTopWidth: b.rule, padding: b.pad }]}>
+            Signals from on-chain pool data, not predictions or financial advice.
+          </Text>
+        </>
       )}
-    </Card>
+    </Panel>
   )
 }

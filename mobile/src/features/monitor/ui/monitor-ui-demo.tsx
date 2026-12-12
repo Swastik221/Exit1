@@ -1,13 +1,22 @@
 import { useRouter } from 'expo-router'
-import { Button } from 'heroui-native/button'
-import { Card } from 'heroui-native/card'
-import { Text } from 'react-native'
+import { Text, View } from 'react-native'
 
 import { useBackendHealth, useStartDemo } from '@/features/exit/data-access/exit-queries'
-import { scheduleSimulatedAlert } from '@/features/notifications/data-access/push-notifications'
+import { Button, Panel, type } from '@/features/exit-ui/brutal'
+import { ice } from '@/features/ice'
 import { formatError } from '@/features/wallet/util/format-error'
 
-/** Demo + test controls. Everything here is clearly labelled as simulated. */
+const STEPS = [
+  ['T+00s', 'A sample position appears on solid ice.'],
+  ['T+20s', 'The pool is drained; the ice breaks.'],
+  ['T+35s', 'The real trigger fires the alert.'],
+] as const
+
+/**
+ * Demo mode: replays a real historical liquidity removal through the real
+ * engine, trigger rule and push path against a synthetic position. Only the
+ * pool data is injected; every screen carries the disclosure banner.
+ */
 export function MonitorUiDemo({ wallet }: { wallet: string }) {
   const router = useRouter()
   const health = useBackendHealth()
@@ -17,16 +26,28 @@ export function MonitorUiDemo({ wallet }: { wallet: string }) {
   const pushMode = health.data.push
 
   return (
-    <Card className="gap-3 p-4">
-      <Card.Title>Demo mode</Card.Title>
-      <Card.Description>
-        Runs a scripted liquidity-pull on a synthetic DEMO token. Alerts are labelled [Demo] and are not real market
-        data.
-      </Card.Description>
-      <Text className="text-xs text-neutral-500">
-        Backend push mode: {pushMode === 'fcm' ? 'FCM (real delivery)' : 'SIMULATED — backend logs pushes only'}
+    <Panel aside={pushMode === 'fcm' ? 'Push: FCM' : 'Push: simulated'} title="Demo mode">
+      <Text style={type.small}>
+        Replays a real liquidity removal, recorded on-chain, on a compressed clock. No real transaction will be signed.
       </Text>
-      {demo.isError ? <Text className="text-sm text-danger">{formatError(demo.error)}</Text> : null}
+      <View>
+        {STEPS.map(([t, line], i) => (
+          <View
+            key={t}
+            style={{
+              borderTopColor: ice.iceEdge,
+              borderTopWidth: i === 0 ? 0 : 1,
+              flexDirection: 'row',
+              gap: 12,
+              paddingVertical: 6,
+            }}
+          >
+            <Text style={[type.number, { fontSize: 12, width: 52 }]}>{t}</Text>
+            <Text style={[type.small, { flex: 1 }]}>{line}</Text>
+          </View>
+        ))}
+      </View>
+      {demo.isError ? <Text style={[type.small, { color: ice.alarm }]}>{formatError(demo.error)}</Text> : null}
       <Button
         isDisabled={demo.isPending}
         onPress={() =>
@@ -34,14 +55,10 @@ export function MonitorUiDemo({ wallet }: { wallet: string }) {
             onSuccess: (res) => router.push({ pathname: '/token/[mint]', params: { mint: res.mint } }),
           })
         }
+        variant="outline"
       >
-        {demo.isPending ? 'Starting…' : 'Start demo'}
+        {demo.isPending ? 'Starting' : 'Start demo'}
       </Button>
-      {demo.data ? (
-        <Button onPress={() => void scheduleSimulatedAlert(demo.data.mint)} size="sm" variant="outline">
-          Send local test notification (simulated, not FCM)
-        </Button>
-      ) : null}
-    </Card>
+    </Panel>
   )
 }

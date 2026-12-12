@@ -1,19 +1,9 @@
-import { Chip } from 'heroui-native/chip'
-
+import { Tag } from '@/features/exit-ui/brutal'
 import type { RiskLevel } from '@/lib/api/types'
 
-const riskChip: Record<RiskLevel, { color: 'default' | 'warning' | 'danger'; label: string }> = {
-  low: { color: 'default', label: 'Low' },
-  elevated: { color: 'warning', label: 'Elevated' },
-  high: { color: 'danger', label: 'High' },
-  critical: { color: 'danger', label: 'Critical' },
-}
+const label: Record<RiskLevel, string> = { low: 'Low', elevated: 'Elevated', high: 'High', critical: 'Critical' }
 
+/** Exactly one alarm colour: only high and critical use it. */
 export function MonitorUiRiskChip({ level }: { level: RiskLevel }) {
-  const { color, label } = riskChip[level]
-  return (
-    <Chip color={color} size="sm" variant="soft">
-      {label}
-    </Chip>
-  )
+  return <Tag tone={level === 'high' || level === 'critical' ? 'alarm' : 'default'}>{label[level]}</Tag>
 }
