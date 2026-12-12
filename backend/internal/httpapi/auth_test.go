@@ -140,9 +140,12 @@ func TestSessionDerivesWalletAndEnforcesOwnership(t *testing.T) {
 	h.signIn(t, bob)
 
 	// Wallet comes from the session even when the body omits it.
-	rec, dev := h.call(t, "POST", "/v1/device", alice.token, map[string]any{"pushToken": "alice-phone", "platform": "android"})
-	if rec.Code != 200 || dev["wallet"] != alice.addr {
+	rec, dev := h.call(t, "POST", "/v1/device", alice.token, map[string]any{"fcmToken": "alice-phone"})
+	if rec.Code != 204 {
 		t.Fatalf("device = %d %v", rec.Code, dev)
+	}
+	if devs, _ := h.store.DevicesForWallet(context.Background(), alice.addr); len(devs) != 1 || devs[0].PushToken != "alice-phone" {
+		t.Fatalf("device not bound to the session wallet: %v", devs)
 	}
 	// Claiming another wallet is forbidden (path, body, query).
 	for _, c := range []struct {

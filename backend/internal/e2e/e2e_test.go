@@ -290,8 +290,11 @@ func TestEndToEndExitWorkflow(t *testing.T) {
 	s.signIn(user)
 
 	// 2. Device registration bound to the session wallet.
-	if code, dev := s.call("POST", "/v1/device", user.token, map[string]any{"pushToken": "device-1", "platform": "android"}); code != 200 || dev["wallet"] != user.addr {
+	if code, dev := s.call("POST", "/v1/device", user.token, map[string]any{"fcmToken": "device-1"}); code != 204 {
 		t.Fatalf("device: %d %v", code, dev)
+	}
+	if devs, err := s.st.DevicesForWallet(context.Background(), user.addr); err != nil || len(devs) != 1 || devs[0].PushToken != "device-1" {
+		t.Fatalf("device not bound to the session wallet: %v %v", devs, err)
 	}
 
 	// 3. Holdings (Solana RPC).
