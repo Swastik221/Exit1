@@ -15,7 +15,7 @@ export function MonitorUiHoldings({ wallet }: { wallet: string }) {
     <Card className="gap-3 p-4">
       <Card.Title>Your tokens</Card.Title>
       {holdings.isPending ? (
-        <Card.Description>Loading balances…</Card.Description>
+        <Card.Description>Loading balances...</Card.Description>
       ) : holdings.isError ? (
         <Text className="text-sm text-danger">{formatError(holdings.error)}</Text>
       ) : holdings.data.length === 0 ? (
