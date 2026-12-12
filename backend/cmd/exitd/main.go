@@ -75,6 +75,10 @@ func run(log *slog.Logger) error {
 	icfg.Significant = intel.Thresholds{W5m: cfg.RiskSignificant[0], W15m: cfg.RiskSignificant[1], W1h: cfg.RiskSignificant[2]}
 	icfg.Critical = intel.Thresholds{W5m: cfg.RiskCritical[0], W15m: cfg.RiskCritical[1], W1h: cfg.RiskCritical[2]}
 	cacheTTL := cfg.PollInterval / 2
+	chain := solana.NewRPC(cfg.SolanaRPCURL, nil)
+	// Two cadence tiers: thin tokens every PollInterval (20s recommended),
+	// everything else about once a minute.
+	slowEvery := int(time.Minute / cfg.PollInterval)
 	engine := monitor.New(st, market.NewIngestor(gecko, cacheTTL, nil),
 		&alerting.Service{Store: st, Notifier: notifier, Log: log},
 		monitor.Config{
@@ -82,6 +86,14 @@ func run(log *slog.Logger) error {
 			Intel: icfg, Engine: alerting.DefaultEngineConfig(),
 			Skip:                func(mint string) bool { return mint == httpapi.DemoMint },
 			RequestBudgetPerMin: gecko.RatePerMinute(),
+			DisableEngineAlerts: true, // the per-watch liquidity_drop rule is the one trigger
+			SlowEvery:           slowEvery,
+			Position: func(ctx context.Context, wallet, mint string, priceUSD float64) (float64, bool) {
+				if v, ok := httpapi.DemoPositionUSD(mint, priceUSD); ok {
+					return v, true
+				}
+				return httpapi.PositionUSD(ctx, chain, wallet, mint, priceUSD)
+			},
 		}, log, nil)
 	engineDone := make(chan struct{})
 	if cfg.MonitorEnabled {
@@ -109,8 +121,9 @@ func run(log *slog.Logger) error {
 			CostAckPct: cfg.QuoteCostAckPct, UnderestimateMarginPct: cfg.QuoteModelMarginPct},
 		Store:              st,
 		Swap:               jupiter.New(cfg.JupiterBaseURL, cfg.JupiterAPIKey, nil).WithPriceURL(cfg.JupiterPriceURL),
-		Chain:              solana.NewRPC(cfg.SolanaRPCURL, nil),
+		Chain:              chain,
 		Intel:              engine,
+		Market:             gecko,
 		IntelStaleAfter:    cfg.PollInterval * 2,
 		MarketMode:         string(gecko.Mode()),
 		Notifier:           notifier,
@@ -120,6 +133,8 @@ func run(log *slog.Logger) error {
 		DefaultSlippageBps: cfg.DefaultSlippageBps,
 		QuoteTTL:           cfg.QuoteTTL,
 	})
+
+	go api.RunBackground(ctx) // one-hour re-price of landed sells (saved_usd)
 
 	srv := &http.Server{
 		Addr:              cfg.HTTPAddr,

@@ -16,6 +16,7 @@ import (
 	"github.com/Swastik221/Exit/backend/internal/market"
 	"github.com/Swastik221/Exit/backend/internal/push"
 	"github.com/Swastik221/Exit/backend/internal/solana"
+	"github.com/Swastik221/Exit/backend/internal/store"
 )
 
 // Version is overridden at build time with -ldflags "-X ...httpapi.Version=...".
@@ -28,6 +29,8 @@ type Store interface {
 	DeleteDevice(ctx context.Context, wallet, pushToken string) error
 
 	AddWatch(ctx context.Context, wallet, mint string) (domain.Watch, bool, error)
+	AddWatchRule(ctx context.Context, wallet, mint string, rule domain.WatchRule) (domain.Watch, bool, error)
+	ResetWatchStates(ctx context.Context, mint string, armedAt time.Time) error
 	RemoveWatch(ctx context.Context, id int64, wallet string) error
 	Watches(ctx context.Context, wallet string) ([]domain.Watch, error)
 	FindWatch(ctx context.Context, wallet, mint string) (domain.Watch, error)
@@ -46,6 +49,10 @@ type Store interface {
 	CreateSell(ctx context.Context, sell domain.Sell) (domain.Sell, error)
 	Sell(ctx context.Context, signature string) (domain.Sell, error)
 	UpdateSellStatus(ctx context.Context, signature string, status domain.SellStatus, errMsg string) error
+	SettleSell(ctx context.Context, signature string, st store.SellSettlement, repriceAt time.Time) error
+	SellsDueForReprice(ctx context.Context, now time.Time, limit int) ([]domain.Sell, error)
+	RepriceSell(ctx context.Context, signature string, valueLaterUSD float64) error
+	MarkAlertTapped(ctx context.Context, alertID int64, wallet string, at time.Time) error
 }
 
 type SwapBuilder interface {
@@ -59,6 +66,7 @@ type Chain interface {
 	TokenHoldings(ctx context.Context, owner string) ([]solana.TokenHolding, error)
 	SendTransaction(ctx context.Context, txBase64 string) (string, error)
 	SignatureStatus(ctx context.Context, signature string) (solana.SignatureStatus, error)
+	Transaction(ctx context.Context, signature string) (solana.TxDetails, error)
 }
 
 // IntelService is the liquidity engine (internal/monitor.Monitor).
@@ -72,12 +80,13 @@ type Options struct {
 	Swap  SwapBuilder
 	Chain Chain
 	// Auth enables SIWS sessions. nil = development mode: client-supplied
-	// wallets are trusted (M1–M3 behaviour). Production refuses to start without it.
+	// wallets are trusted (M1-M3 behaviour). Production refuses to start without it.
 	Auth               *auth.Service
 	AuthRatePerMinute  int  // per client IP on /v1/auth/* (default 20)
 	AuthBurst          int  // default 10
 	TrustProxyHeaders  bool // use X-Forwarded-For for rate limiting (only behind your own proxy)
 	Intel              IntelService
+	Market             MarketData    // CoinGecko token info + pools for the verdict card (nil = rows unavailable)
 	IntelStaleAfter    time.Duration // token detail refreshes on demand past this age (default 2m)
 	MarketMode         string        // "coingecko_pro" | "geckoterminal_public" (health only)
 	Notifier           push.Notifier
@@ -88,6 +97,7 @@ type Options struct {
 	DemoEnabled        bool
 	DemoSteps          []DemoStep       // nil = DefaultDemoSteps
 	Execution          execution.Config // quote warning thresholds (zero value = defaults)
+	ConfirmEvery       time.Duration    // background sell confirmation poll (default 2s)
 	Now                func() time.Time
 }
 
@@ -98,6 +108,8 @@ type Server struct {
 	auth            *auth.Service
 	authLimiter     *ipLimiter
 	intel           IntelService
+	market          MarketData
+	verdicts        *verdictCache
 	intelStaleAfter time.Duration
 	marketMode      string
 	alerts          *alerting.Service
@@ -107,10 +119,13 @@ type Server struct {
 	quotes          *quoteCache
 	execCfg         execution.Config
 	now             func() time.Time
+	confirmEvery    time.Duration // background sell confirmation poll
 
 	demoEnabled bool
 	demoSteps   []DemoStep
-	demoWG      sync.WaitGroup // lets tests wait for demo goroutines
+	// demoStepsOverride: tests pass explicit steps; then the fixture is not used.
+	demoStepsOverride []DemoStep
+	bgWG              sync.WaitGroup // lets tests wait for demo goroutines
 
 	handler http.Handler
 }
@@ -123,7 +138,10 @@ func New(o Options) *Server {
 		o.Now = time.Now
 	}
 	if o.QuoteTTL <= 0 {
-		o.QuoteTTL = 30 * time.Second
+		o.QuoteTTL = 60 * time.Second
+	}
+	if o.ConfirmEvery <= 0 {
+		o.ConfirmEvery = 2 * time.Second
 	}
 	if o.Notifier == nil {
 		o.Notifier = push.LogNotifier{Log: o.Logger}
@@ -140,27 +158,32 @@ func New(o Options) *Server {
 	if o.Execution == (execution.Config{}) {
 		o.Execution = execution.DefaultConfig()
 	}
+	override := o.DemoSteps
 	if o.DemoSteps == nil {
 		o.DemoSteps = DefaultDemoSteps
 	}
 	s := &Server{
-		store:           o.Store,
-		swap:            o.Swap,
-		chain:           o.Chain,
-		auth:            o.Auth,
-		authLimiter:     newIPLimiter(o.AuthRatePerMinute, o.AuthBurst, o.TrustProxyHeaders, o.Now),
-		intel:           o.Intel,
-		intelStaleAfter: o.IntelStaleAfter,
-		marketMode:      o.MarketMode,
-		alerts:          &alerting.Service{Store: o.Store, Notifier: o.Notifier, Log: o.Logger},
-		log:             o.Logger,
-		exitMint:        o.DefaultExitMint,
-		slippage:        o.DefaultSlippageBps,
-		quotes:          newQuoteCache(o.QuoteTTL, o.Now),
-		execCfg:         o.Execution,
-		now:             o.Now,
-		demoEnabled:     o.DemoEnabled,
-		demoSteps:       o.DemoSteps,
+		store:             o.Store,
+		swap:              o.Swap,
+		chain:             o.Chain,
+		auth:              o.Auth,
+		authLimiter:       newIPLimiter(o.AuthRatePerMinute, o.AuthBurst, o.TrustProxyHeaders, o.Now),
+		intel:             o.Intel,
+		market:            o.Market,
+		verdicts:          &verdictCache{ttl: 5 * time.Minute, m: map[string]verdictEntry{}},
+		intelStaleAfter:   o.IntelStaleAfter,
+		marketMode:        o.MarketMode,
+		alerts:            &alerting.Service{Store: o.Store, Notifier: o.Notifier, Log: o.Logger},
+		log:               o.Logger,
+		exitMint:          o.DefaultExitMint,
+		slippage:          o.DefaultSlippageBps,
+		quotes:            newQuoteCache(o.QuoteTTL, o.Now),
+		execCfg:           o.Execution,
+		now:               o.Now,
+		confirmEvery:      o.ConfirmEvery,
+		demoEnabled:       o.DemoEnabled,
+		demoSteps:         o.DemoSteps,
+		demoStepsOverride: override,
 	}
 
 	mux := http.NewServeMux()
@@ -206,7 +229,7 @@ func New(o Options) *Server {
 func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) { s.handler.ServeHTTP(w, r) }
 
 // WaitForBackground blocks until background work (demo sequences) finishes.
-func (s *Server) WaitForBackground() { s.demoWG.Wait() }
+func (s *Server) WaitForBackground() { s.bgWG.Wait() }
 
 type HealthResponse struct {
 	Status   string    `json:"status"`
