@@ -5,13 +5,14 @@ import { Uniwind, useUniwind } from 'uniwind'
 export type Theme = 'dark' | 'light' | 'system'
 export type ThemeOption = { label: string; name: Theme }
 
-const ACTIVE_TINT = '#208AEF'
-const BG_DARK = '#000000'
-const BG_LIGHT = '#FFFFFF'
-const FG_DARK = '#FAFAFA'
-const FG_LIGHT = '#111827'
-const MUTED_DARK = '#A3A3A3'
-const MUTED_LIGHT = '#6B7280'
+// One theme (build spec: no dark mode). Values are the ice palette.
+const ACTIVE_TINT = '#0F2733'
+const BG_DARK = '#F4F8FB'
+const BG_LIGHT = '#F4F8FB'
+const FG_DARK = '#0F2733'
+const FG_LIGHT = '#0F2733'
+const MUTED_DARK = '#5C7B8A'
+const MUTED_LIGHT = '#5C7B8A'
 
 const themes: ThemeOption[] = [
   { label: 'Dark', name: 'dark' },
@@ -33,16 +34,19 @@ export interface UseThemeResult {
     headerStyle: { backgroundColor: string }
     headerTitleAlign: 'left'
     headerTintColor: string
-    headerTitleStyle: { color: string }
+    headerTitleStyle: { color: string; fontWeight: '900' }
   }
   theme: 'dark' | 'light'
   themes: ThemeOption[]
   tintColor: string
 }
 
-export function setTheme(theme: Theme) {
-  Uniwind.setTheme(theme)
+export function setTheme(_theme: Theme) {
+  Uniwind.setTheme('light')
 }
+
+// Pin the light theme at startup, whatever the system setting.
+Uniwind.setTheme('light')
 
 export function useTheme(): UseThemeResult {
   const { hasAdaptiveThemes, theme } = useUniwind()
@@ -61,7 +65,7 @@ export function useTheme(): UseThemeResult {
     backgroundColor,
     foregroundColor,
     iconColor: { default: mutedColor, selected: ACTIVE_TINT },
-    indicatorColor: isLight ? '#E6F4FE' : '#102A43',
+    indicatorColor: '#D8E9F3',
     isDark,
     isLight,
     mutedColor,
@@ -70,7 +74,7 @@ export function useTheme(): UseThemeResult {
       headerStyle: { backgroundColor },
       headerTitleAlign: 'left',
       headerTintColor: ACTIVE_TINT,
-      headerTitleStyle: { color: foregroundColor },
+      headerTitleStyle: { color: foregroundColor, fontWeight: '900' },
     },
     theme,
     themes,

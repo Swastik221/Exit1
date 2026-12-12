@@ -1,6 +1,8 @@
 import { ScrollView, View } from 'react-native'
 import type { PropsWithChildren } from 'react'
-import { cn } from 'heroui-native/utils'
+
+import { b } from '@/features/exit-ui/brutal'
+import { ice } from '@/features/ice'
 
 type ShellUiPageProps = PropsWithChildren<{
   centered?: boolean
@@ -8,21 +10,24 @@ type ShellUiPageProps = PropsWithChildren<{
   contentContainerClassName?: string
 }>
 
-export function ShellUiPage({ centered, contentClassName, contentContainerClassName, children }: ShellUiPageProps) {
+/** Every screen: a hard ink rule under the header, then a ruled column of blocks. */
+export function ShellUiPage({ centered, children }: ShellUiPageProps) {
   return (
-    <ScrollView
-      className="flex-1 bg-white dark:bg-black"
-      contentContainerStyle={{ flexGrow: 1 }}
-      contentContainerClassName={cn(
-        'gap-6 px-4 py-2',
-        {
-          'flex-grow justify-center ': centered,
-        },
-        contentContainerClassName,
-      )}
-      contentInsetAdjustmentBehavior="automatic"
-    >
-      <View className={cn('gap-6', contentClassName)}>{children}</View>
-    </ScrollView>
+    <View style={{ backgroundColor: ice.background, borderTopColor: ice.ink, borderTopWidth: b.rule, flex: 1 }}>
+      <ScrollView
+        contentContainerStyle={{
+          flexGrow: 1,
+          gap: 18,
+          justifyContent: centered ? 'center' : undefined,
+          paddingBottom: 32,
+          paddingHorizontal: 16,
+          paddingTop: 16,
+        }}
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+      >
+        {children}
+      </ScrollView>
+    </View>
   )
 }
