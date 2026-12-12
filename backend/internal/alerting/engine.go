@@ -15,7 +15,7 @@ type EngineConfig struct {
 	Cooldown             map[domain.RiskLevel]time.Duration
 	RepeatDeltaPct       float64 // extra withdrawal needed to re-alert at the same level
 	DeteriorationStepPct float64 // a "deteriorating" evaluation
-	SustainedEvaluations int     // consecutive deteriorating evaluations ⇒ elevated
+	SustainedEvaluations int     // consecutive deteriorating evaluations => elevated
 }
 
 func DefaultEngineConfig() EngineConfig {

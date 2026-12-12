@@ -64,7 +64,7 @@ func FeePayer(message []byte) ([]byte, error) {
 
 // VerifySignedMatchesBuilt checks that signed is exactly the transaction the
 // backend built (identical message bytes, same signature count) and that the
-// wallet — the fee payer and only signer in EXIT's sell flow — signed it.
+// wallet - the fee payer and only signer in EXIT's sell flow - signed it.
 // It returns the transaction signature (base58 of the first signature).
 func VerifySignedMatchesBuilt(built, signed []byte, wallet string) (string, error) {
 	bSigs, bMsg, err := SplitTransaction(built)

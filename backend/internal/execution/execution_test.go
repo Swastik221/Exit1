@@ -140,7 +140,7 @@ func TestUnitsIsExactForLargeAmounts(t *testing.T) {
 }
 
 // Live comparison: real GeckoTerminal intelligence vs real Jupiter quotes
-// (QUOTES ONLY — no swap transaction is built, signed or sent).
+// (QUOTES ONLY - no swap transaction is built, signed or sent).
 // EXIT_LIVE_TESTS=1 go test -run LiveJupiter -v ./internal/execution
 func TestLiveJupiterComparison(t *testing.T) {
 	if os.Getenv("EXIT_LIVE_TESTS") != "1" {

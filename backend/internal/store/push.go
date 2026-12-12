@@ -21,7 +21,7 @@ const staleClaim = 5 * time.Minute
 
 // ClaimDelivery reserves (alert, device) for sending. It returns false when
 // the pair was already delivered/simulated/pruned/failed, or another sender
-// holds a recent claim — so the same alert is never pushed twice to a device.
+// holds a recent claim - so the same alert is never pushed twice to a device.
 func (s *Store) ClaimDelivery(ctx context.Context, alertID, deviceID int64) (bool, error) {
 	now := s.now().Unix()
 	res, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO push_deliveries (alert_id, device_id, status, attempts, updated_at)

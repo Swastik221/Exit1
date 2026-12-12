@@ -77,7 +77,7 @@ func TestFlappingAcrossThresholdIsSuppressed(t *testing.T) {
 	if d.Alert || !strings.HasPrefix(d.Suppressed, "cooldown") {
 		t.Fatalf("re-crossing within cooldown must not re-alert: %+v", d)
 	}
-	// …unless it escalates above the last alerted level.
+	// ...unless it escalates above the last alerted level.
 	d, _ = Decide(s, critical5m(40), t0.Add(5*time.Minute), cfg)
 	if !d.Alert || d.Level != domain.RiskCritical {
 		t.Fatalf("escalation above the last alerted level must alert: %+v", d)
